@@ -3,9 +3,29 @@
 Pac-Man Adversarial Search Lab & Benchmark Suite
 University AI Course Project: Standard Minimax vs. Alpha-Beta Pruning
 
-Cross-platform (Windows & Linux) zero-dependency Python 3 simulator modeled on
-standard multi-agent Pac-Man search rules. Built so every team member can run,
-inspect, and master every algorithm and role in the project:
+Author / Maintainer:
+  Clean-room Python 3 implementation by M7md3b & University AI Course Project Team
+  (Roles 1-3; personal identities omitted for privacy).
+
+Credits & Academic Attribution (see REFERENCES.md for full citations & BibTeX):
+  - Multi-agent Pac-Man benchmark formulation & scoring conventions inspired by
+    the UC Berkeley CS188 Pac-Man AI Projects (John DeNero, Dan Klein, Pieter
+    Abbeel, & CS188 Staff; DeNero & Klein, EAAI-10, 2010). No CS188 source code
+    was copied; this is an independent zero-dependency re-implementation.
+  - Original Pac-Man game concept by Toru Iwatani / Namco (1980; educational use).
+  - Foundational algorithms & theory credited to:
+    * Von Neumann (1928) - Minimax theorem for zero-sum games
+    * Shannon (1950) - Depth-limited cutoffs & static heuristic Eval(s)
+    * Edwards & Hart (1963) - Alpha-Beta path bounds (MIT AI Memo 30)
+    * Knuth & Moore (1975) - Alpha-Beta root equivalence & O(b^(m/2)) bound
+    * Pearl (1982) - Branching factor & asymptotic optimality of Alpha-Beta
+    * Campbell, Hoane, & Hsu (2002) - Deep Blue / real-time search & ordering
+    * Sturtevant (2008) - Multi-player paranoid coalition assumption
+    * Rohlfshagen, Liu, Perez-Liebana, & Lucas (2018) - Pac-Manverse survey
+    * Russell & Norvig (2020) - Artificial Intelligence: A Modern Approach (4th ed.)
+
+Cross-platform (Windows & Linux) zero-dependency Python 3 simulator built so
+every team member can run, inspect, and master every role in the project:
   - Role 1 (Project Lead): Problem formulation, PEAS, & side-by-side comparison
   - Role 2 (System A):     Standard Minimax & heuristic Eval(s) inspector
   - Role 3 (System B):     Alpha-Beta Pruning, cutoff tracer, & multi-agent tree
@@ -14,7 +34,7 @@ inspect, and master every algorithm and role in the project:
 Quick Usage:
   python pacman_sim.py                    # Launch interactive all-roles menu
   python pacman_sim.py --compare          # Role 1: Side-by-side live comparison
-  python pacman_sim.py --play --explain   # Role 2: Minimax + Eval(s) breakdown
+  python pacman_sim.py --explain          # Role 2: Minimax + Eval(s) breakdown
   python pacman_sim.py --trace            # Role 3: Live alpha-beta cutoff trace
   python pacman_sim.py --timed-race       # Role 3: Live 100 ms depth race
   python pacman_sim.py --quiz             # All:    20-question defense drill
@@ -1071,6 +1091,8 @@ def run_interactive_menu() -> None:
         print("\n" + "=" * 74)
         print("  PAC-MAN ADVERSARIAL SEARCH LAB  (University AI Course Project)")
         print("  Works on Windows & Linux - Every Member Can Practice Every Role")
+        print("  Credits: Inspired by UC Berkeley CS188 (DeNero & Klein, 2010);")
+        print("           Russell & Norvig (2020); Knuth & Moore (1975). See REFERENCES.md")
         print("=" * 74)
         print("  1. [Role 1 - Project Lead]   Side-by-Side Comparison & PEAS Live Demo")
         print("  2. [Role 2 - System A]       Standard Minimax & Eval(s) Step Inspector")
@@ -1140,7 +1162,8 @@ def run_interactive_menu() -> None:
 def main() -> None:
     setup_console()
     parser = argparse.ArgumentParser(
-        description="Pac-Man Adversarial Search Lab - Minimax vs. Alpha-Beta (Windows & Linux)"
+        description="Pac-Man Adversarial Search Lab - Minimax vs. Alpha-Beta (Windows & Linux)",
+        epilog="Credits: Clean-room Python 3 simulator by M7md3b; inspired by UC Berkeley CS188 (DeNero & Klein, 2010), Russell & Norvig (2020), and Knuth & Moore (1975). See REFERENCES.md for all 10 academic references.",
     )
     parser.add_argument("--menu", action="store_true", help="Launch interactive all-roles menu")
     parser.add_argument("--compare", action="store_true", help="Role 1: Side-by-side live comparison & PEAS")

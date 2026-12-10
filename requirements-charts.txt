@@ -1,4 +1,5 @@
-# Optional dependencies - ONLY required if regenerating PNG charts via generate_charts.py.
-# Core simulator (pacman_sim.py) uses Python 3 standard library only (zero pip installs needed).
+# Optional dependencies ONLY for regenerating charts with generate_charts.py.
+# The core simulator (pacman_sim.py) uses Python 3 standard library only!
 matplotlib>=3.8.0
+numpy>=1.26.0
 pillow>=10.0.0

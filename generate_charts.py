@@ -3,6 +3,15 @@
 Generate pure black-and-white publication charts from results.json.
 Works identically on Windows and Linux via pathlib.Path(__file__).
 Strips Matplotlib Software PNG tags for clean figure exports.
+
+Author / Maintainer:
+  M7md3b & University AI Course Project Team (see REFERENCES.md).
+
+Credits:
+  - Matplotlib Development Team (founded by John D. Hunter)
+  - NumPy Developers & Pillow (PIL) Contributors
+  - Empirical study design grounded in DeNero & Klein (2010), Knuth & Moore
+    (1975), Sturtevant (2008), Rohlfshagen et al. (2018), and Russell & Norvig (2020).
 """
 import json
 from pathlib import Path
