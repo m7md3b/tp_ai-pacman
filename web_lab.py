@@ -98,13 +98,18 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     if agent_kind not in ("minimax", "alphabeta", "alphabeta_ordered"):
         agent_kind = "alphabeta_ordered"
     depth = max(1, min(int(params.get("depth", 2)), 4))
+    warning = None
     if maze_name == "mediumClassic" and agent_kind == "minimax" and depth > 3:
         depth = 3  # Prevent browser timeout on massive unpruned 2-ghost depth-4 tree
+        warning = "Clamped unpruned Minimax on mediumClassic to depth 3 to keep UI responsive."
     ghost_policy = params.get("ghosts", "chasing")
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "chasing"
     seed = int(params.get("seed", 42))
     max_steps = max(1, min(int(params.get("max_steps", 80)), 150))
+    if maze_name == "smallClassic" and agent_kind == "minimax" and depth >= 4 and max_steps > 15:
+        max_steps = 15
+        warning = "Capped unpruned Minimax depth 4 on smallClassic at 15 steps (~300 ms/move) to keep UI responsive."
 
     rng = random.Random(seed)
     state = sim.load_maze(maze_name)
@@ -198,6 +203,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         "avg_nodes_per_move": round(total_nodes / max(moves_made, 1), 1),
         "avg_ms_per_move": round(total_ms / max(moves_made, 1), 3),
         "total_ms": round(total_ms, 2),
+        "warning": warning,
     }
     return {"summary": summary, "frames": frames}
 
@@ -1154,7 +1160,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       <div class="card">
         <h3>
-          Execution Tree &amp; Cutoff Events
+          <span>Execution Tree &amp; Cutoff Events <span class="pill amber" id="tr-trunc-pill" style="display:none;margin-left:6px;"></span></span>
           <span style="display:flex;gap:5px;">
             <button class="tab-btn active" data-tr-filter="all">All</button>
             <button class="tab-btn" data-tr-filter="cutoffs">Cutoffs Only</button>
@@ -1281,6 +1287,26 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let trData = null, trFilter = "all", trIdx = 0, trTimer = null;
   let runLog = [];
   let quizMastered = new Set();
+  const WEB_STORAGE_KEY = "pacman_web_lab_state_v1";
+
+  function savePersist() {
+    try {
+      localStorage.setItem(WEB_STORAGE_KEY, JSON.stringify({
+        runLog: runLog.slice(0, 80),
+        quizMastered: Array.from(quizMastered),
+      }));
+    } catch (e) {}
+  }
+
+  function loadPersist() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(WEB_STORAGE_KEY) || "null");
+      if (saved) {
+        if (Array.isArray(saved.runLog)) runLog = saved.runLog;
+        if (Array.isArray(saved.quizMastered)) quizMastered = new Set(saved.quizMastered);
+      }
+    } catch (e) {}
+  }
 
   function toast(msg) {
     const t = $("toast");
@@ -1424,6 +1450,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       time: new Date().toLocaleTimeString(),
       mode, maze, config, nodes, ms, metric
     });
+    savePersist();
     renderTracker();
   }
 
@@ -1542,7 +1569,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       renderPlayFrame(0);
       const s = playData.summary;
       addLog("Play", s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")} | Score=${s.score} (${s.steps} steps)`);
-      toast(`Simulated ${s.steps} steps (${s.won ? "WIN" : "Score " + s.score})`);
+      toast(s.warning ? s.warning : `Simulated ${s.steps} steps (${s.won ? "WIN" : "Score " + s.score})`);
     } catch (e) { toast("Error: " + e.message); }
     finally { btn.disabled = false; btn.textContent = "Run Live Simulation"; }
   });
@@ -1739,6 +1766,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       $("tk-red").textContent = `-${s.reduction_pct}%`;
       $("tk-cuts").textContent = s.cutoffs;
       $("tk-pruned").textContent = s.pruned_siblings_total;
+      const tp = $("tr-trunc-pill");
+      if (s.truncated) {
+        tp.textContent = `Showing first ${s.events_captured} events`;
+        tp.style.display = "inline-block";
+      } else {
+        tp.style.display = "none";
+      }
       renderTraceList();
       addLog("Trace", s.maze, `d=${s.depth}, ord=${s.move_ordering}`, `${s.minimax_nodes} -> ${s.ab_nodes}`, s.ab_ms, `-${s.reduction_pct}% | ${s.cutoffs} cutoffs | Val=${s.ab_val}`);
       toast(`Captured ${s.events_captured} trace events & ${s.cutoffs} cutoffs`);
@@ -1903,6 +1937,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       b.addEventListener("click", () => {
         const id = parseInt(b.getAttribute("data-mast"));
         if (quizMastered.has(id)) quizMastered.delete(id); else quizMastered.add(id);
+        savePersist();
         renderQuiz();
       });
     });
@@ -1911,6 +1946,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   // ---------------- NAVIGATION, EXPORTS & INIT ----------------
   document.querySelectorAll("[data-tab]").forEach(btn => {
     btn.addEventListener("click", () => {
+      stopPlay();
+      stopTracePlay();
       const t = btn.getAttribute("data-tab");
       document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("active", b === btn));
       document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + t));
@@ -1922,7 +1959,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     document.documentElement.setAttribute("data-theme", cur === "light" ? "dark" : "light");
   });
 
-  $("trk-clear").addEventListener("click", () => { runLog = []; renderTracker(); });
+  $("trk-clear").addEventListener("click", () => { runLog = []; savePersist(); renderTracker(); });
   $("trk-json").addEventListener("click", () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(runLog, null, 2)], { type: "application/json" }));
@@ -1941,6 +1978,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   });
 
   async function init() {
+    loadPersist();
+    renderTracker();
     const r = await fetch("/api/meta");
     META = await r.json();
     // Draw initial preview boards
