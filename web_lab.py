@@ -746,788 +746,778 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Pac-Man Adversarial Search Simulator (Minimax vs. Alpha-Beta)</title>
+<title>Pac-Man Adversarial Search - Minimax vs. Alpha-Beta</title>
 <style>
+  /* Clean ~2020 Microsoft Engineering UI (Segoe UI, sharp 0-2px edges, 1px hairline borders, zero shadows/Material) */
   :root {
-    --desk: #008080;
-    --face: #c0c0c0;
-    --face-lt: #dfdfdf;
-    --hi: #ffffff;
-    --sh: #808080;
-    --dk: #000000;
-    --well: #ffffff;
-    --ink: #000000;
-    --muted: #333333;
-    --title-bg: #000080;
-    --title-fg: #ffffff;
-    --sel-bg: #000080;
-    --sel-fg: #ffffff;
-    --ok: #006400;
-    --bad: #8b0000;
-    --warn: #7a4b00;
-    --font-ui: "MS Sans Serif", Tahoma, Verdana, Geneva, Arial, sans-serif;
-    --font-mono: "Courier New", "Lucida Console", "Liberation Mono", monospace;
+    --bg: #faf9f8;
+    --surface: #ffffff;
+    --surface-alt: #f3f2f1;
+    --surface-hover: #edebe9;
+    --border: #e1dfdd;
+    --border-strong: #8a8886;
+    --ink: #201f1e;
+    --ink-secondary: #605e5c;
+    --accent: #0078d4;
+    --accent-hover: #106ebe;
+    --accent-active: #005a9e;
+    --accent-tint: #eff6fc;
+    --ok-ink: #107c10;
+    --ok-bg: #dff6dd;
+    --err-ink: #a4262c;
+    --err-bg: #fde7e9;
+    --warn-ink: #8a5100;
+    --warn-bg: #fff4ce;
+    --status-bg: #0078d4;
+    --status-fg: #ffffff;
+    --font-ui: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: "Cascadia Code", Consolas, "Liberation Mono", "Courier New", monospace;
   }
-  [data-theme="paper"] {
-    --desk: #e5e5e5;
-    --face: #f0f0f0;
-    --face-lt: #fafafa;
-    --hi: #ffffff;
-    --sh: #666666;
-    --dk: #000000;
-    --well: #ffffff;
-    --ink: #000000;
-    --muted: #333333;
-    --title-bg: #000000;
-    --title-fg: #ffffff;
-    --sel-bg: #000000;
-    --sel-fg: #ffffff;
-    --ok: #000000;
-    --bad: #000000;
-    --warn: #000000;
+  [data-theme="dark"] {
+    --bg: #1e1e1e;
+    --surface: #252526;
+    --surface-alt: #2d2d30;
+    --surface-hover: #3e3e42;
+    --border: #3e3e42;
+    --border-strong: #686868;
+    --ink: #e1e1e1;
+    --ink-secondary: #a6a6a6;
+    --accent: #007acc;
+    --accent-hover: #1c97ea;
+    --accent-active: #005a9e;
+    --accent-tint: #1b3650;
+    --ok-ink: #6ccb5f;
+    --ok-bg: #1c331d;
+    --err-ink: #f48771;
+    --err-bg: #3f1d1f;
+    --warn-ink: #cca700;
+    --warn-bg: #393115;
+    --status-bg: #007acc;
+    --status-fg: #ffffff;
   }
-  * { box-sizing: border-box; border-radius: 0 !important; box-shadow: none !important; }
-  body {
+  * { box-sizing: border-box; box-shadow: none !important; }
+  html, body {
     margin: 0;
-    padding: 10px;
-    background: var(--desk);
+    padding: 0;
+    background: var(--bg);
     color: var(--ink);
     font-family: var(--font-ui);
-    font-size: 12px;
-    line-height: 1.4;
+    font-size: 13px;
+    line-height: 1.45;
   }
-  .window {
-    max-width: 1320px;
-    margin: 0 auto;
-    background: var(--face);
-    border-top: 2px solid var(--hi);
-    border-left: 2px solid var(--hi);
-    border-right: 2px solid var(--dk);
-    border-bottom: 2px solid var(--dk);
-    padding: 2px;
-  }
-  .titlebar {
-    background: var(--title-bg);
-    color: var(--title-fg);
-    padding: 4px 6px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-weight: bold;
-    font-size: 12px;
-    user-select: none;
-  }
-  .title-left { display: flex; align-items: center; gap: 6px; }
-  .sys-icon {
-    display: inline-block;
-    width: 15px; height: 15px;
-    background: #ffff00; color: #000000;
-    border: 1px solid #000000;
-    text-align: center; line-height: 13px;
-    font-family: var(--font-mono); font-size: 11px; font-weight: bold;
-  }
-  .title-btns { display: flex; gap: 3px; }
-  .win-btn {
-    background: var(--face);
-    color: var(--ink);
-    border-top: 2px solid var(--hi);
-    border-left: 2px solid var(--hi);
-    border-right: 2px solid var(--dk);
-    border-bottom: 2px solid var(--dk);
-    padding: 1px 6px;
-    font-family: var(--font-ui);
-    font-size: 11px;
-    font-weight: bold;
-    cursor: pointer;
-  }
-  .win-btn:active {
-    border-top: 2px solid var(--dk);
-    border-left: 2px solid var(--dk);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-  }
-  .menubar {
-    padding: 3px 6px;
-    border-bottom: 1px solid var(--sh);
-    background: var(--face);
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    font-size: 11px;
-  }
-  .client { padding: 8px; }
 
-  /* Classic Folder Tabs */
-  .tab-strip {
+  /* Top Header & Pivot Tabs (Classic Microsoft 2019-2020) */
+  .app-header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 50;
+  }
+  .header-top {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 10px 20px 6px;
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-end;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .app-title {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .app-title h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .app-title span {
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+  .pivot-bar {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 0 20px;
+    display: flex;
+    flex-wrap: wrap;
     gap: 2px;
-    padding-left: 2px;
-    position: relative;
-    z-index: 2;
   }
   .tab-btn {
-    background: var(--face);
-    color: var(--ink);
-    border-top: 2px solid var(--hi);
-    border-left: 2px solid var(--hi);
-    border-right: 2px solid var(--dk);
-    border-bottom: 1px solid var(--hi);
-    padding: 4px 10px;
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--ink-secondary);
+    padding: 8px 14px;
     font-family: var(--font-ui);
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 400;
     cursor: pointer;
-    margin-bottom: -2px;
+  }
+  .tab-btn:hover {
+    color: var(--ink);
+    background: var(--surface-alt);
   }
   .tab-btn.active {
-    font-weight: bold;
-    padding: 6px 11px 5px;
-    border-bottom: 2px solid var(--face);
-    position: relative;
-    z-index: 4;
+    color: var(--ink);
+    font-weight: 600;
+    border-bottom: 2px solid var(--accent);
   }
-  .tab-pane-box {
-    border-top: 2px solid var(--hi);
-    border-left: 2px solid var(--hi);
-    border-right: 2px solid var(--dk);
-    border-bottom: 2px solid var(--dk);
-    background: var(--face);
-    padding: 10px;
-    position: relative;
-    z-index: 1;
+
+  /* Main Container */
+  .main-wrap {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 16px 20px 56px;
   }
   .panel { display: none; }
   .panel.active { display: block; }
 
-  /* Classic GroupBox (Fieldset) */
-  fieldset {
-    border-top: 1px solid var(--sh);
-    border-left: 1px solid var(--sh);
-    border-right: 1px solid var(--hi);
-    border-bottom: 1px solid var(--hi);
-    outline: 1px solid var(--hi);
-    outline-offset: -2px;
-    padding: 8px 10px;
-    margin: 0 0 10px 0;
-  }
-  legend {
-    font-weight: bold;
-    font-size: 12px;
-    padding: 0 4px;
-    color: var(--ink);
-  }
-
-  /* Classic Controls */
-  .ctrl-row {
+  /* Command Bar / Controls Strip */
+  .cmd-strip {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 12px 14px;
+    margin-bottom: 14px;
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 12px;
     align-items: flex-end;
   }
-  .field { display: flex; flex-direction: column; gap: 2px; }
-  .field label { font-size: 11px; color: var(--ink); }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+  }
   select, input[type="number"], input[type="text"] {
-    background: var(--well);
+    background: var(--surface);
     color: var(--ink);
-    border-top: 2px solid var(--sh);
-    border-left: 2px solid var(--sh);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-    padding: 3px 5px;
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    padding: 5px 8px;
     font-family: var(--font-ui);
-    font-size: 12px;
+    font-size: 13px;
+    height: 30px;
+  }
+  select:focus, input:focus {
+    outline: 1px solid var(--accent);
+    border-color: var(--accent);
   }
   .btn {
-    background: var(--face);
+    background: var(--surface);
     color: var(--ink);
-    border-top: 2px solid var(--hi);
-    border-left: 2px solid var(--hi);
-    border-right: 2px solid var(--dk);
-    border-bottom: 2px solid var(--dk);
-    padding: 4px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    padding: 0 14px;
+    height: 30px;
     font-family: var(--font-ui);
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 600;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
-  .btn.primary { font-weight: bold; outline: 1px solid var(--dk); }
-  .btn:active:not(:disabled) {
-    border-top: 2px solid var(--dk);
-    border-left: 2px solid var(--dk);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-    padding: 5px 11px 3px 13px;
+  .btn:hover:not(:disabled) { background: var(--surface-alt); }
+  .btn:active:not(:disabled) { background: var(--surface-hover); }
+  .btn.primary {
+    background: var(--accent);
+    color: #ffffff;
+    border-color: var(--accent);
   }
-  .btn:disabled { color: var(--sh); cursor: wait; }
-  .btn.sm { padding: 2px 7px; font-size: 11px; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.primary:active:not(:disabled) { background: var(--accent-active); }
+  .btn:disabled { opacity: 0.55; cursor: wait; }
+  .btn.sm { height: 26px; padding: 0 10px; font-size: 12px; font-weight: 400; }
   .btn.active-filter {
-    background: var(--sel-bg);
-    color: var(--sel-fg);
-    font-weight: bold;
+    background: var(--accent);
+    color: #ffffff;
+    border-color: var(--accent);
+    font-weight: 600;
   }
 
-  .grid-2 { display: grid; grid-template-columns: 420px 1fr; gap: 10px; align-items: start; }
-  .grid-even { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
-  @media (max-width: 960px) { .grid-2, .grid-even { grid-template-columns: 1fr; } }
+  /* Architectural Panels (Flat, Crisp 1px Border, 0px Corners) */
+  .section-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+  .section-head {
+    background: var(--surface-alt);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-body { padding: 12px; }
 
-  /* Sunken Well */
-  .sunken {
-    background: var(--well);
-    border-top: 2px solid var(--sh);
-    border-left: 2px solid var(--sh);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-  }
-  .canvas-box {
-    display: flex; flex-direction: column; align-items: center; gap: 6px;
-  }
+  .grid-2 { display: grid; grid-template-columns: 430px 1fr; gap: 14px; align-items: start; }
+  .grid-even { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 980px) { .grid-2, .grid-even { grid-template-columns: 1fr; } }
+
+  /* Board Canvas */
+  .canvas-box { display: flex; flex-direction: column; align-items: center; gap: 10px; }
   canvas.maze {
-    background: #000000;
-    border-top: 2px solid var(--sh);
-    border-left: 2px solid var(--sh);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-    max-width: 100%; height: auto; display: block;
-    image-rendering: pixelated;
+    background: #111111;
+    border: 1px solid var(--border-strong);
+    max-width: 100%;
+    height: auto;
+    display: block;
   }
-  .scrubber { width: 100%; cursor: pointer; accent-color: #000080; }
-  .playback { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: center; width: 100%; }
+  .scrubber { width: 100%; cursor: pointer; accent-color: var(--accent); }
+  .playback { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; width: 100%; }
+  .mono-line {
+    width: 100%;
+    padding: 6px 8px;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink);
+  }
 
-  /* Classic Metrics Strip */
+  /* Metrics Row */
   .stat-strip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
-    gap: 4px;
-    margin-bottom: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
   }
   .stat-cell {
-    background: var(--well);
-    border-top: 2px solid var(--sh);
-    border-left: 2px solid var(--sh);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-    padding: 4px 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--border-strong);
+    padding: 8px 10px;
   }
-  .stat-cell .k { font-size: 10px; color: var(--muted); text-transform: uppercase; }
-  .stat-cell .v { font-family: var(--font-mono); font-size: 13px; font-weight: bold; }
-
-  /* Classic Tables */
-  .tbl-scroll { overflow: auto; max-height: 340px; }
-  table { width: 100%; border-collapse: collapse; background: var(--well); font-size: 12px; }
-  th, td { border: 1px solid var(--sh); padding: 3px 6px; text-align: left; }
-  th {
-    background: var(--face);
-    border-top: 1px solid var(--hi);
-    border-left: 1px solid var(--hi);
-    border-right: 1px solid var(--dk);
-    border-bottom: 1px solid var(--dk);
-    font-weight: bold;
+  .stat-cell .k {
     font-size: 11px;
+    color: var(--ink-secondary);
+    margin-bottom: 2px;
   }
-  tr.active-row td { background: var(--sel-bg); color: var(--sel-fg); }
-  tr.active-row code { color: var(--sel-fg); }
-  code { font-family: var(--font-mono); font-size: 11px; }
+  .stat-cell .v {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 600;
+  }
 
-  /* Classic Inline Tags (Square Brackets, Zero Pills) */
+  /* Data Grids */
+  .tbl-scroll { overflow: auto; max-height: 360px; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--surface); }
+  th, td { padding: 6px 9px; border-bottom: 1px solid var(--border); text-align: left; }
+  th {
+    background: var(--surface-alt);
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--ink-secondary);
+    position: sticky;
+    top: 0;
+  }
+  tbody tr:hover td { background: var(--surface-alt); }
+  tr.active-row td { background: var(--accent-tint) !important; }
+  tr.active-row td:first-child { border-left: 3px solid var(--accent); }
+  code { font-family: var(--font-mono); font-size: 12px; }
+
+  /* Sharp Rectangular Status Tags (2px max) */
   .tag {
     display: inline-block;
     font-family: var(--font-mono);
     font-size: 11px;
-    font-weight: bold;
-    padding: 0 4px;
-    border: 1px solid var(--dk);
-    background: var(--face-lt);
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 2px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-alt);
     color: var(--ink);
   }
-  .tag.ok { background: #d4f4d4; color: #004d00; border-color: #004d00; }
-  .tag.bad { background: #ffd6d6; color: #8b0000; border-color: #8b0000; }
-  .tag.warn { background: #fff2cc; color: #7a4b00; border-color: #7a4b00; }
-  .tag.info { background: #dce8ff; color: #000080; border-color: #000080; }
-  [data-theme="paper"] .tag.ok,
-  [data-theme="paper"] .tag.bad,
-  [data-theme="paper"] .tag.warn,
-  [data-theme="paper"] .tag.info { background: #ffffff; color: #000000; border-color: #000000; }
+  .tag.ok { background: var(--ok-bg); color: var(--ok-ink); border-color: var(--ok-ink); }
+  .tag.bad { background: var(--err-bg); color: var(--err-ink); border-color: var(--err-ink); }
+  .tag.warn { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--warn-ink); }
+  .tag.info { background: var(--accent-tint); color: var(--accent); border-color: var(--accent); }
 
-  /* Classic Trace Console List */
+  /* Trace Execution List */
   .trace-list {
-    max-height: 430px;
+    max-height: 440px;
     overflow-y: auto;
     font-family: var(--font-mono);
-    font-size: 11px;
-    background: var(--well);
+    font-size: 11.5px;
+    border: 1px solid var(--border);
+    background: var(--surface);
   }
   .trace-item {
-    padding: 3px 6px;
-    border-bottom: 1px solid #d8d8d8;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
     cursor: pointer;
     display: flex;
     justify-content: space-between;
     gap: 8px;
     align-items: center;
   }
-  .trace-item:hover { background: #e8e8e8; }
-  .trace-item.alpha_cutoff { background: #ffe4e4; color: #8b0000; font-weight: bold; }
-  .trace-item.beta_cutoff { background: #fff5d6; color: #7a4b00; font-weight: bold; }
-  .trace-item.root_branch_done, .trace-item.root_branch_try { background: #e8f0ff; }
-  .trace-item.selected { background: var(--sel-bg) !important; color: var(--sel-fg) !important; }
-  .trace-item.selected .tag { background: #ffffff; color: #000000; }
+  .trace-item:hover { background: var(--surface-alt); }
+  .trace-item.alpha_cutoff { background: var(--err-bg); color: var(--err-ink); font-weight: 600; }
+  .trace-item.beta_cutoff { background: var(--warn-bg); color: var(--warn-ink); font-weight: 600; }
+  .trace-item.root_branch_done, .trace-item.root_branch_try { background: var(--accent-tint); }
+  .trace-item.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-  /* Classic Segmented Bar */
-  .meter-well {
-    height: 18px;
-    background: var(--well);
-    border-top: 2px solid var(--sh);
-    border-left: 2px solid var(--sh);
-    border-right: 2px solid var(--hi);
-    border-bottom: 2px solid var(--hi);
-    padding: 2px;
+  /* Flat Linear Progress Bars (Win10 / Azure 2020) */
+  .meter-track {
+    height: 12px;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
   }
-  .meter-fill {
-    height: 100%;
-    background: repeating-linear-gradient(90deg, #000080 0px, #000080 10px, var(--well) 10px, var(--well) 12px);
-  }
-  .meter-fill.mm { background: repeating-linear-gradient(90deg, #8b0000 0px, #8b0000 10px, var(--well) 10px, var(--well) 12px); }
-  .meter-fill.ab { background: repeating-linear-gradient(90deg, #005580 0px, #005580 10px, var(--well) 10px, var(--well) 12px); }
-  .meter-fill.ao { background: repeating-linear-gradient(90deg, #006400 0px, #006400 10px, var(--well) 10px, var(--well) 12px); }
+  .meter-fill { height: 100%; background: var(--accent); }
+  .meter-fill.mm { background: var(--err-ink); }
+  .meter-fill.ab { background: var(--accent); }
+  .meter-fill.ao { background: var(--ok-ink); }
 
-  .cand-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+  /* Candidate Move Grid */
+  .cand-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
   .cand-box {
-    background: var(--face-lt);
-    border: 1px solid var(--sh);
-    padding: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 10px;
   }
-  .cand-box.chosen { border: 2px solid var(--dk); background: #ffffe0; }
-  [data-theme="paper"] .cand-box.chosen { background: #ffffff; border: 2px solid #000000; }
+  .cand-box.chosen { border: 1px solid var(--ok-ink); border-top: 3px solid var(--ok-ink); background: var(--ok-bg); }
+  [data-theme="dark"] .cand-box.chosen { background: var(--ok-bg); }
 
   .qa-item {
-    border: 1px solid var(--sh);
-    background: var(--well);
-    padding: 6px 8px;
-    margin-bottom: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 10px 12px;
+    margin-bottom: 8px;
   }
   .qa-ans {
-    margin-top: 6px;
-    padding: 6px 8px;
-    background: #ffffe8;
-    border: 1px solid var(--sh);
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--surface-alt);
+    border-left: 3px solid var(--accent);
     display: none;
   }
   .qa-ans.open { display: block; }
 
-  .svg-box { width: 100%; overflow-x: auto; background: var(--well); padding: 4px; }
+  .svg-box { width: 100%; overflow-x: auto; border: 1px solid var(--border); background: var(--surface); padding: 4px; }
   .svg-box svg { width: 100%; height: auto; display: block; }
-  .muted { color: var(--muted); font-size: 11px; }
+  .muted { color: var(--ink-secondary); font-size: 12px; }
   .notice-bar {
-    background: #ffffe0;
-    border: 1px solid var(--dk);
-    padding: 4px 8px;
-    margin-bottom: 8px;
-    font-size: 11px;
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+    border: 1px solid var(--warn-ink);
+    border-left: 4px solid var(--warn-ink);
+    padding: 7px 10px;
+    margin-bottom: 12px;
+    font-size: 12px;
     display: none;
   }
-  .credits-list { margin: 0; padding-left: 18px; font-size: 11px; }
-  .credits-list li { margin-bottom: 4px; }
+  .credits-list { margin: 0; padding-left: 18px; font-size: 12px; color: var(--ink-secondary); }
+  .credits-list li { margin-bottom: 5px; }
 
-  /* Classic Bottom Status Bar */
+  /* Classic VS Code / Visual Studio 2019 Bottom Status Strip */
   .statusbar {
-    display: grid;
-    grid-template-columns: 1fr 220px 140px;
-    gap: 3px;
-    padding: 3px 2px 1px;
-    font-size: 11px;
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 60;
+    height: 24px;
+    background: var(--status-bg);
+    color: var(--status-fg);
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    gap: 16px;
   }
-  @media (max-width: 720px) { .statusbar { grid-template-columns: 1fr; } }
-  .sb-pane {
-    border-top: 1px solid var(--sh);
-    border-left: 1px solid var(--sh);
-    border-right: 1px solid var(--hi);
-    border-bottom: 1px solid var(--hi);
-    padding: 2px 6px;
-    background: var(--face);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  .sb-left, .sb-right { display: flex; align-items: center; gap: 16px; overflow: hidden; white-space: nowrap; }
+  .sb-msg { overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
 
-<div class="window">
-  <!-- CLASSIC TITLE BAR -->
-  <div class="titlebar">
-    <div class="title-left">
-      <span class="sys-icon">P</span>
-      <span>Pac-Man Adversarial Search Simulator - Standard Minimax vs. Alpha-Beta Pruning</span>
+<header class="app-header">
+  <div class="header-top">
+    <div class="app-title">
+      <h1>Pac-Man Adversarial Search</h1>
+      <span>Standard Minimax vs. Alpha-Beta Pruning &bull; Local Python 3 Analyzer</span>
     </div>
-    <div class="title-btns">
-      <button class="win-btn" id="theme-btn" title="Switch between Win98 Classic Gray and Monochrome Paper">Style: Classic Gray</button>
-    </div>
+    <button class="btn sm" id="theme-btn">Dark Mode (VS 2019)</button>
   </div>
+  <nav class="pivot-bar" role="tablist">
+    <button class="tab-btn active" data-tab="play">Play &amp; Plot</button>
+    <button class="tab-btn" data-tab="compare">Compare (Role 1)</button>
+    <button class="tab-btn" data-tab="explain">Minimax Eval (Role 2)</button>
+    <button class="tab-btn" data-tab="trace">Alpha-Beta Tracer (Role 3A)</button>
+    <button class="tab-btn" data-tab="race">100 ms Race (Role 3B)</button>
+    <button class="tab-btn" data-tab="bench">Benchmarks &amp; Quiz</button>
+  </nav>
+</header>
 
-  <!-- CLASSIC MENU / INFO STRIP -->
-  <div class="menubar">
-    <div><strong>Project Mode:</strong> University AI Course Project (Local Python 3 Stdlib Server)</div>
-    <div><strong>Shortcuts:</strong> Select a tab below &bull; All runs are logged to the Session Tracker table at the bottom</div>
-  </div>
-
-  <div class="client">
-    <!-- CLASSIC FOLDER TABS -->
-    <div class="tab-strip">
-      <button class="tab-btn active" data-tab="play">1. Play &amp; Plot</button>
-      <button class="tab-btn" data-tab="compare">2. Compare (Role 1)</button>
-      <button class="tab-btn" data-tab="explain">3. Minimax Eval (Role 2)</button>
-      <button class="tab-btn" data-tab="trace">4. Alpha-Beta Tracer (Role 3A)</button>
-      <button class="tab-btn" data-tab="race">5. 100 ms Race (Role 3B)</button>
-      <button class="tab-btn" data-tab="bench">6. Benchmarks &amp; Quiz</button>
+<main class="main-wrap">
+  <!-- ==================== TAB 1: PLAY ==================== -->
+  <section class="panel active" id="tab-play">
+    <div class="cmd-strip">
+      <div class="field">
+        <label for="play-maze">Maze</label>
+        <select id="play-maze">
+          <option value="miniClassic">miniClassic (1 Ghost)</option>
+          <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
+          <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="play-agent">Algorithm</label>
+        <select id="play-agent">
+          <option value="minimax">System A: Standard Minimax</option>
+          <option value="alphabeta">System B1: Alpha-Beta (Default)</option>
+          <option value="alphabeta_ordered" selected>System B2: Alpha-Beta (Ordered)</option>
+        </select>
+      </div>
+      <div class="field"><label for="play-depth">Depth</label><input id="play-depth" type="number" min="1" max="4" value="2" style="width:64px"></div>
+      <div class="field">
+        <label for="play-ghosts">Ghost Policy</label>
+        <select id="play-ghosts">
+          <option value="chasing">Chasing (70% chase / 30% scatter)</option>
+          <option value="random" selected>Random Wandering</option>
+        </select>
+      </div>
+      <div class="field"><label for="play-seed">Seed</label><input id="play-seed" type="number" value="42" style="width:72px"></div>
+      <div class="field"><label for="play-steps">Max Steps</label><input id="play-steps" type="number" min="5" max="150" value="80" style="width:78px"></div>
+      <button class="btn primary" id="btn-run-play">Run Simulation</button>
+      <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
+        <input type="checkbox" id="opt-grid" checked> Grid &amp; Ghost Danger (d&lt;=2)
+      </label>
     </div>
 
-    <div class="tab-pane-box">
-      <!-- ==================== TAB 1: PLAY ==================== -->
-      <section class="panel active" id="tab-play">
-        <fieldset>
-          <legend>Simulation Parameters</legend>
-          <div class="ctrl-row">
-            <div class="field">
-              <label for="play-maze">Maze:</label>
-              <select id="play-maze">
-                <option value="miniClassic">miniClassic (1 Ghost)</option>
-                <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
-                <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="play-agent">Algorithm:</label>
-              <select id="play-agent">
-                <option value="minimax">System A: Standard Minimax</option>
-                <option value="alphabeta">System B1: Alpha-Beta (Default)</option>
-                <option value="alphabeta_ordered" selected>System B2: Alpha-Beta (Ordered)</option>
-              </select>
-            </div>
-            <div class="field"><label for="play-depth">Depth:</label><input id="play-depth" type="number" min="1" max="4" value="2" style="width:58px"></div>
-            <div class="field">
-              <label for="play-ghosts">Ghost Policy:</label>
-              <select id="play-ghosts">
-                <option value="chasing">Chasing (70% chase / 30% scatter)</option>
-                <option value="random" selected>Random Wandering</option>
-              </select>
-            </div>
-            <div class="field"><label for="play-seed">Seed:</label><input id="play-seed" type="number" value="42" style="width:66px"></div>
-            <div class="field"><label for="play-steps">Max Steps:</label><input id="play-steps" type="number" min="5" max="150" value="80" style="width:72px"></div>
-            <button class="btn primary" id="btn-run-play">Run Simulation</button>
-            <label style="display:flex;align-items:center;gap:4px;margin-left:auto;font-size:11px;">
-              <input type="checkbox" id="opt-grid" checked> Show Grid &amp; Ghost Danger (d&lt;=2)
-            </label>
-          </div>
-        </fieldset>
+    <div class="notice-bar" id="play-warn"></div>
 
-        <div class="notice-bar" id="play-warn"></div>
-
-        <div class="grid-2">
-          <fieldset>
-            <legend>Board Display [<span id="play-step-badge">Step 0 / 0</span>]</legend>
-            <div class="canvas-box">
-              <canvas class="maze" id="canvas-play" width="400" height="280"></canvas>
-              <input type="range" class="scrubber" id="play-scrubber" min="0" max="0" value="0">
-              <div class="playback">
-                <button class="btn sm" id="play-prev">&lt; Prev</button>
-                <button class="btn sm primary" id="play-toggle">Play</button>
-                <button class="btn sm" id="play-next">Next &gt;</button>
-                <button class="btn sm" id="play-reset">Reset</button>
-                <select id="play-speed" title="Playback interval">
-                  <option value="500">500 ms</option>
-                  <option value="220" selected>220 ms</option>
-                  <option value="90">90 ms</option>
-                </select>
-              </div>
-              <div class="sunken" style="width:100%;padding:4px 6px;font-family:var(--font-mono);font-size:11px;" id="play-event-line">Ready. Click [Run Simulation] to execute.</div>
-            </div>
-          </fieldset>
-
-          <div>
-            <fieldset>
-              <legend>Run Metrics</legend>
-              <div class="stat-strip">
-                <div class="stat-cell"><div class="k">Outcome</div><div class="v" id="pk-out">-</div></div>
-                <div class="stat-cell"><div class="k">Score</div><div class="v" id="pk-score">0</div></div>
-                <div class="stat-cell"><div class="k">Move (Val)</div><div class="v" id="pk-move">-</div></div>
-                <div class="stat-cell"><div class="k">Nodes (Step/Tot)</div><div class="v" id="pk-nodes">0</div></div>
-                <div class="stat-cell"><div class="k">Cutoffs</div><div class="v" id="pk-cuts">0</div></div>
-                <div class="stat-cell"><div class="k">Avg ms/Move</div><div class="v" id="pk-ms">0</div></div>
-              </div>
-            </fieldset>
-
-            <fieldset>
-              <legend>Score &amp; Nodes per Step Plot (Click any bar to jump to step)</legend>
-              <div class="svg-box sunken" id="play-timeline-svg"></div>
-            </fieldset>
-
-            <fieldset>
-              <legend>Current State Static Eval(s) Terms</legend>
-              <div class="stat-strip" id="play-eval-row"></div>
-            </fieldset>
-          </div>
+    <div class="grid-2">
+      <div class="section-box">
+        <div class="section-head">
+          <span>Board View</span>
+          <span class="tag info" id="play-step-badge">Step 0 / 0</span>
         </div>
-      </section>
-
-      <!-- ==================== TAB 2: COMPARE (ROLE 1) ==================== -->
-      <section class="panel" id="tab-compare">
-        <fieldset>
-          <legend>Role 1: Head-to-Head Comparison &amp; PEAS Parameters</legend>
-          <div class="ctrl-row">
-            <div class="field">
-              <label for="cmp-maze">Maze:</label>
-              <select id="cmp-maze">
-                <option value="miniClassic">miniClassic (1 Ghost)</option>
-                <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
-                <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
-              </select>
-            </div>
-            <div class="field"><label for="cmp-depth">Depth:</label><input id="cmp-depth" type="number" min="1" max="3" value="2" style="width:58px"></div>
-            <div class="field">
-              <label for="cmp-ghosts">Ghosts:</label>
-              <select id="cmp-ghosts">
-                <option value="chasing" selected>Chasing</option>
-                <option value="random">Random</option>
-              </select>
-            </div>
-            <div class="field"><label for="cmp-steps">Steps:</label><input id="cmp-steps" type="number" min="1" max="20" value="8" style="width:62px"></div>
-            <div class="field"><label for="cmp-seed">Seed:</label><input id="cmp-seed" type="number" value="42" style="width:66px"></div>
-            <button class="btn primary" id="btn-run-compare">Run Comparison</button>
+        <div class="section-body canvas-box">
+          <canvas class="maze" id="canvas-play" width="400" height="280"></canvas>
+          <input type="range" class="scrubber" id="play-scrubber" min="0" max="0" value="0">
+          <div class="playback">
+            <button class="btn sm" id="play-prev">Prev</button>
+            <button class="btn sm primary" id="play-toggle">Play</button>
+            <button class="btn sm" id="play-next">Next</button>
+            <button class="btn sm" id="play-reset">Reset</button>
+            <select id="play-speed" style="height:26px;font-size:12px;">
+              <option value="500">500 ms</option>
+              <option value="220" selected>220 ms</option>
+              <option value="90">90 ms</option>
+            </select>
           </div>
-        </fieldset>
-
-        <div class="grid-2">
-          <fieldset>
-            <legend>Shared Maze State <span class="tag info" id="cmp-match-badge">IDLE</span></legend>
-            <div class="canvas-box">
-              <canvas class="maze" id="canvas-cmp" width="400" height="280"></canvas>
-              <input type="range" class="scrubber" id="cmp-scrubber" min="0" max="0" value="0">
-              <div class="sunken" style="width:100%;padding:4px 6px;font-family:var(--font-mono);font-size:11px;" id="cmp-step-info">Click [Run Comparison] to test Minimax vs. Alpha-Beta on identical states.</div>
-            </div>
-          </fieldset>
-          <div>
-            <fieldset>
-              <legend>Cumulative Totals</legend>
-              <div class="stat-strip">
-                <div class="stat-cell"><div class="k">Root Match</div><div class="v" id="ck-match">-</div></div>
-                <div class="stat-cell"><div class="k">Minimax Nodes</div><div class="v" id="ck-mm">-</div></div>
-                <div class="stat-cell"><div class="k">AB-Default</div><div class="v" id="ck-ab">-</div></div>
-                <div class="stat-cell"><div class="k">AB-Ordered</div><div class="v" id="ck-ao">-</div></div>
-                <div class="stat-cell"><div class="k">Reduction</div><div class="v" id="ck-red">-</div></div>
-                <div class="stat-cell"><div class="k">Speedup</div><div class="v" id="ck-spd">-</div></div>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>Per-Step PEAS &amp; Node Table (Click row to view maze)</legend>
-              <div class="sunken tbl-scroll">
-                <table>
-                  <thead>
-                    <tr><th>Step</th><th>Move</th><th>Root Val</th><th>Match</th><th>PEAS Event</th><th>Minimax</th><th>AB-Def</th><th>AB-Ord (Cut%)</th></tr>
-                  </thead>
-                  <tbody id="cmp-tbody"></tbody>
-                </table>
-              </div>
-            </fieldset>
-          </div>
+          <div class="mono-line" id="play-event-line">Ready. Click Run Simulation to execute.</div>
         </div>
-      </section>
+      </div>
 
-      <!-- ==================== TAB 3: MINIMAX EVAL (ROLE 2) ==================== -->
-      <section class="panel" id="tab-explain">
-        <fieldset>
-          <legend>Role 2: Standard Minimax &amp; Eval(s) Inspector</legend>
-          <div class="ctrl-row">
-            <div class="field">
-              <label for="exp-maze">Maze:</label>
-              <select id="exp-maze">
-                <option value="miniClassic" selected>miniClassic (1 Ghost)</option>
-                <option value="smallClassic">smallClassic (2 Ghosts)</option>
-              </select>
-            </div>
-            <div class="field"><label for="exp-depth">Depth:</label><input id="exp-depth" type="number" min="1" max="3" value="2" style="width:58px"></div>
-            <div class="field">
-              <label for="exp-ghosts">Ghosts:</label>
-              <select id="exp-ghosts">
-                <option value="chasing" selected>Chasing</option>
-                <option value="random">Random</option>
-              </select>
-            </div>
-            <div class="field"><label for="exp-steps">Steps:</label><input id="exp-steps" type="number" min="1" max="15" value="8" style="width:62px"></div>
-            <button class="btn primary" id="btn-run-explain">Inspect Minimax</button>
-          </div>
-        </fieldset>
-
-        <div class="grid-2">
-          <fieldset>
-            <legend>Board Before Move [<span id="exp-step-badge">Step 0</span>]</legend>
-            <div class="canvas-box">
-              <canvas class="maze" id="canvas-exp" width="400" height="280"></canvas>
-              <input type="range" class="scrubber" id="exp-scrubber" min="0" max="0" value="0">
-              <div class="sunken" style="width:100%;padding:4px 6px;font-family:var(--font-mono);font-size:11px;" id="exp-summary-line">Eval(s) = Score + 10/(d_food+1) - 4*|Food| - GhostPenalty(d_ghost)</div>
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend>Candidate Moves: 1-Step Eval(s) vs. Backed-Up Minimax <span id="exp-diverge-pill"></span></legend>
-            <div class="cand-grid" id="exp-cands"></div>
-          </fieldset>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 4: ALPHA-BETA TRACER (ROLE 3A) ==================== -->
-      <section class="panel" id="tab-trace">
-        <fieldset>
-          <legend>Role 3A: Multi-Agent Alpha-Beta Cutoff Tree Tracer</legend>
-          <div class="ctrl-row">
-            <div class="field">
-              <label for="tr-maze">Maze:</label>
-              <select id="tr-maze">
-                <option value="miniClassic">miniClassic (1 Ghost)</option>
-                <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
-              </select>
-            </div>
-            <div class="field"><label for="tr-depth">Depth:</label><input id="tr-depth" type="number" min="1" max="2" value="2" style="width:58px"></div>
-            <div class="field">
-              <label for="tr-order">Move Ordering:</label>
-              <select id="tr-order">
-                <option value="true" selected>ON (1-Step Eval Sort)</option>
-                <option value="false">OFF (Default Order)</option>
-              </select>
-            </div>
-            <div class="field"><label for="tr-offset">Start Step:</label><input id="tr-offset" type="number" min="0" max="20" value="0" style="width:66px"></div>
-            <button class="btn primary" id="btn-run-trace">Run Cutoff Trace</button>
-          </div>
-        </fieldset>
-
+      <div>
         <div class="stat-strip">
-          <div class="stat-cell"><div class="k">Decision &amp; Match</div><div class="v" id="tk-match">-</div></div>
-          <div class="stat-cell"><div class="k">Minimax Nodes</div><div class="v" id="tk-mm">-</div></div>
-          <div class="stat-cell"><div class="k">Alpha-Beta Nodes</div><div class="v" id="tk-ab">-</div></div>
-          <div class="stat-cell"><div class="k">Nodes Saved</div><div class="v" id="tk-red">-</div></div>
-          <div class="stat-cell"><div class="k">Cutoffs</div><div class="v" id="tk-cuts">-</div></div>
-          <div class="stat-cell"><div class="k">Pruned Siblings</div><div class="v" id="tk-pruned">-</div></div>
+          <div class="stat-cell"><div class="k">Outcome</div><div class="v" id="pk-out">-</div></div>
+          <div class="stat-cell"><div class="k">Score</div><div class="v" id="pk-score">0</div></div>
+          <div class="stat-cell"><div class="k">Move (Val)</div><div class="v" id="pk-move">-</div></div>
+          <div class="stat-cell"><div class="k">Nodes (Step/Tot)</div><div class="v" id="pk-nodes">0</div></div>
+          <div class="stat-cell"><div class="k">Cutoffs</div><div class="v" id="pk-cuts">0</div></div>
+          <div class="stat-cell"><div class="k">Avg ms/Move</div><div class="v" id="pk-ms">0</div></div>
         </div>
 
-        <div class="grid-2">
-          <fieldset>
-            <legend>Search-Tree State Preview [<span id="tr-ev-idx">Event 0</span>]</legend>
-            <div class="canvas-box">
-              <canvas class="maze" id="canvas-tr" width="400" height="280"></canvas>
-              <div class="playback">
-                <button class="btn sm" id="tr-prev">&lt; Prev</button>
-                <button class="btn sm primary" id="tr-play">Play Trace</button>
-                <button class="btn sm" id="tr-next">Next &gt;</button>
-                <button class="btn sm" id="tr-next-cut">Next Cutoff &gt;&gt;</button>
-              </div>
-              <div class="stat-strip" style="width:100%;margin:4px 0 0;">
-                <div class="stat-cell"><div class="k">Agent</div><div class="v" style="font-size:11px;" id="tr-agent">-</div></div>
-                <div class="stat-cell"><div class="k">[Alpha, Beta]</div><div class="v" style="font-size:11px;" id="tr-ab-win">[-inf, +inf]</div></div>
-                <div class="stat-cell"><div class="k">Value</div><div class="v" style="font-size:11px;" id="tr-val">-</div></div>
-              </div>
-              <div class="sunken" style="width:100%;padding:4px 6px;font-family:var(--font-mono);font-size:11px;" id="tr-msg">Click [Run Cutoff Trace] to step through Pac-Man -&gt; Ghost 1 -&gt; Ghost 2 pruning.</div>
-            </div>
-          </fieldset>
-
-          <fieldset>
-            <legend>Execution Event Log <span class="tag warn" id="tr-trunc-pill" style="display:none;margin-left:4px;"></span></legend>
-            <div style="display:flex;gap:4px;margin-bottom:6px;">
-              <button class="btn sm active-filter" data-tr-filter="all">All Events</button>
-              <button class="btn sm" data-tr-filter="cutoffs">Cutoffs Only</button>
-              <button class="btn sm" data-tr-filter="root">Root Branches</button>
-            </div>
-            <div class="sunken trace-list" id="tr-list"></div>
-          </fieldset>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 5: 100 MS DEPTH RACE (ROLE 3B) ==================== -->
-      <section class="panel" id="tab-race">
-        <fieldset>
-          <legend>Role 3B: Timed Iterative-Deepening Depth Race</legend>
-          <div class="ctrl-row">
-            <div class="field">
-              <label for="race-maze">Maze:</label>
-              <select id="race-maze">
-                <option value="miniClassic">miniClassic (1 Ghost)</option>
-                <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
-                <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="race-ms">Time Budget:</label>
-              <select id="race-ms">
-                <option value="50">50 ms</option>
-                <option value="100" selected>100 ms (Report Standard)</option>
-                <option value="200">200 ms</option>
-                <option value="400">400 ms</option>
-              </select>
-            </div>
-            <div class="field"><label for="race-offset">Start Step:</label><input id="race-offset" type="number" min="0" max="20" value="0" style="width:66px"></div>
-            <button class="btn primary" id="btn-run-race">Run Timed Race</button>
+        <div class="section-box">
+          <div class="section-head">
+            <span>Score &amp; Nodes Timeline</span>
+            <span class="muted">Click any bar to jump to step</span>
           </div>
-        </fieldset>
-
-        <div class="grid-2">
-          <fieldset>
-            <legend>Starting Maze Board</legend>
-            <div class="canvas-box"><canvas class="maze" id="canvas-race" width="400" height="280"></canvas></div>
-          </fieldset>
-          <fieldset>
-            <legend>Completed Depth per Algorithm</legend>
-            <div id="race-results" class="muted">Click [Run Timed Race] to measure completed plies before the timer expires.</div>
-          </fieldset>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 6: BENCHMARKS & QUIZ ==================== -->
-      <section class="panel" id="tab-bench">
-        <fieldset>
-          <legend>Empirical Benchmark Suite (RQ1, RQ2, RQ3)</legend>
-          <div class="ctrl-row" style="align-items:center;">
-            <button class="btn primary" id="btn-run-bench">Re-Run Full Benchmark Suite (~40s)</button>
-            <span id="bench-status" class="muted">Loaded verified benchmark data from <code>results.json</code>.</span>
+          <div class="section-body">
+            <div class="svg-box" id="play-timeline-svg"></div>
           </div>
-        </fieldset>
-
-        <fieldset>
-          <legend>Experiment 1 (RQ1): Fixed-Depth Nodes Expanded (Log10 Scale)</legend>
-          <div class="svg-box sunken" id="bench-rq1-svg"></div>
-          <div class="sunken" style="margin-top:8px;overflow-x:auto;"><table id="bench-rq1-tbl"></table></div>
-        </fieldset>
-
-        <div class="grid-even">
-          <fieldset>
-            <legend>Experiment 2 (RQ2): 100 ms Per-Move Cap</legend>
-            <div class="sunken" style="overflow-x:auto;"><table id="bench-rq2-tbl"></table></div>
-          </fieldset>
-          <fieldset>
-            <legend>Experiment 3 (RQ3): Chasing vs. Random Ghosts</legend>
-            <div class="sunken" style="overflow-x:auto;"><table id="bench-rq3-tbl"></table></div>
-          </fieldset>
         </div>
 
-        <fieldset>
-          <legend>All-Roles Oral Defense Practice Bank (20 Questions)</legend>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
-            <div>Filter Topic: <select id="quiz-filter"></select></div>
-            <span class="tag ok" id="quiz-score">Mastered: 0 / 20</span>
+        <div class="section-box">
+          <div class="section-head"><span>Current Frame Eval(s) Terms</span></div>
+          <div class="section-body" style="padding-bottom:4px;">
+            <div class="stat-strip" id="play-eval-row" style="margin-bottom:4px;"></div>
           </div>
-          <div id="quiz-list"></div>
-        </fieldset>
-      </section>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: COMPARE (ROLE 1) ==================== -->
+  <section class="panel" id="tab-compare">
+    <div class="cmd-strip">
+      <div class="field">
+        <label for="cmp-maze">Maze</label>
+        <select id="cmp-maze">
+          <option value="miniClassic">miniClassic (1 Ghost)</option>
+          <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
+          <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
+        </select>
+      </div>
+      <div class="field"><label for="cmp-depth">Depth</label><input id="cmp-depth" type="number" min="1" max="3" value="2" style="width:64px"></div>
+      <div class="field">
+        <label for="cmp-ghosts">Ghosts</label>
+        <select id="cmp-ghosts">
+          <option value="chasing" selected>Chasing</option>
+          <option value="random">Random</option>
+        </select>
+      </div>
+      <div class="field"><label for="cmp-steps">Steps</label><input id="cmp-steps" type="number" min="1" max="20" value="8" style="width:68px"></div>
+      <div class="field"><label for="cmp-seed">Seed</label><input id="cmp-seed" type="number" value="42" style="width:72px"></div>
+      <button class="btn primary" id="btn-run-compare">Run Comparison</button>
     </div>
 
-    <!-- ==================== SESSION RUN TRACKER ==================== -->
-    <fieldset style="margin-top:10px;">
-      <legend>Session Run Tracker (Saved Automatically in Browser)</legend>
-      <div style="margin-bottom:6px;display:flex;gap:5px;">
+    <div class="grid-2">
+      <div class="section-box">
+        <div class="section-head">
+          <span>Shared Maze State</span>
+          <span class="tag info" id="cmp-match-badge">IDLE</span>
+        </div>
+        <div class="section-body canvas-box">
+          <canvas class="maze" id="canvas-cmp" width="400" height="280"></canvas>
+          <input type="range" class="scrubber" id="cmp-scrubber" min="0" max="0" value="0">
+          <div class="mono-line" id="cmp-step-info">Click Run Comparison to test Minimax vs. Alpha-Beta on identical states.</div>
+        </div>
+      </div>
+      <div>
+        <div class="stat-strip">
+          <div class="stat-cell"><div class="k">Root Match</div><div class="v" id="ck-match">-</div></div>
+          <div class="stat-cell"><div class="k">Minimax Nodes</div><div class="v" id="ck-mm">-</div></div>
+          <div class="stat-cell"><div class="k">AB-Default</div><div class="v" id="ck-ab">-</div></div>
+          <div class="stat-cell"><div class="k">AB-Ordered</div><div class="v" id="ck-ao">-</div></div>
+          <div class="stat-cell"><div class="k">Reduction</div><div class="v" id="ck-red">-</div></div>
+          <div class="stat-cell"><div class="k">Speedup</div><div class="v" id="ck-spd">-</div></div>
+        </div>
+        <div class="section-box">
+          <div class="section-head">
+            <span>Per-Step PEAS &amp; Node Table</span>
+            <span class="muted">Click row to inspect board</span>
+          </div>
+          <div class="section-body" style="padding:0;">
+            <div class="tbl-scroll" style="border:none;">
+              <table>
+                <thead>
+                  <tr><th>Step</th><th>Move</th><th>Root Val</th><th>Match</th><th>PEAS Event</th><th>Minimax</th><th>AB-Def</th><th>AB-Ord (Cut%)</th></tr>
+                </thead>
+                <tbody id="cmp-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: MINIMAX EVAL (ROLE 2) ==================== -->
+  <section class="panel" id="tab-explain">
+    <div class="cmd-strip">
+      <div class="field">
+        <label for="exp-maze">Maze</label>
+        <select id="exp-maze">
+          <option value="miniClassic" selected>miniClassic (1 Ghost)</option>
+          <option value="smallClassic">smallClassic (2 Ghosts)</option>
+        </select>
+      </div>
+      <div class="field"><label for="exp-depth">Depth</label><input id="exp-depth" type="number" min="1" max="3" value="2" style="width:64px"></div>
+      <div class="field">
+        <label for="exp-ghosts">Ghosts</label>
+        <select id="exp-ghosts">
+          <option value="chasing" selected>Chasing</option>
+          <option value="random">Random</option>
+        </select>
+      </div>
+      <div class="field"><label for="exp-steps">Steps</label><input id="exp-steps" type="number" min="1" max="15" value="8" style="width:68px"></div>
+      <button class="btn primary" id="btn-run-explain">Inspect Minimax</button>
+    </div>
+
+    <div class="grid-2">
+      <div class="section-box">
+        <div class="section-head">
+          <span>Decision State (Before Move)</span>
+          <span class="tag info" id="exp-step-badge">Step 0</span>
+        </div>
+        <div class="section-body canvas-box">
+          <canvas class="maze" id="canvas-exp" width="400" height="280"></canvas>
+          <input type="range" class="scrubber" id="exp-scrubber" min="0" max="0" value="0">
+          <div class="mono-line" id="exp-summary-line">Eval(s) = Score + 10/(d_food+1) - 4*|Food| - GhostPenalty(d_ghost)</div>
+        </div>
+      </div>
+      <div class="section-box">
+        <div class="section-head">
+          <span>Candidate Moves: 1-Step Eval(s) vs. Backed-Up Minimax</span>
+          <span id="exp-diverge-pill"></span>
+        </div>
+        <div class="section-body">
+          <div class="cand-grid" id="exp-cands"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: ALPHA-BETA TRACER (ROLE 3A) ==================== -->
+  <section class="panel" id="tab-trace">
+    <div class="cmd-strip">
+      <div class="field">
+        <label for="tr-maze">Maze</label>
+        <select id="tr-maze">
+          <option value="miniClassic">miniClassic (1 Ghost)</option>
+          <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
+        </select>
+      </div>
+      <div class="field"><label for="tr-depth">Depth</label><input id="tr-depth" type="number" min="1" max="2" value="2" style="width:64px"></div>
+      <div class="field">
+        <label for="tr-order">Move Ordering</label>
+        <select id="tr-order">
+          <option value="true" selected>Enabled (1-Step Eval Sort)</option>
+          <option value="false">Disabled (Default Order)</option>
+        </select>
+      </div>
+      <div class="field"><label for="tr-offset">Start Step</label><input id="tr-offset" type="number" min="0" max="20" value="0" style="width:72px"></div>
+      <button class="btn primary" id="btn-run-trace">Run Cutoff Trace</button>
+    </div>
+
+    <div class="stat-strip">
+      <div class="stat-cell"><div class="k">Decision &amp; Match</div><div class="v" id="tk-match">-</div></div>
+      <div class="stat-cell"><div class="k">Minimax Nodes</div><div class="v" id="tk-mm">-</div></div>
+      <div class="stat-cell"><div class="k">Alpha-Beta Nodes</div><div class="v" id="tk-ab">-</div></div>
+      <div class="stat-cell"><div class="k">Nodes Saved</div><div class="v" id="tk-red">-</div></div>
+      <div class="stat-cell"><div class="k">Cutoffs</div><div class="v" id="tk-cuts">-</div></div>
+      <div class="stat-cell"><div class="k">Pruned Siblings</div><div class="v" id="tk-pruned">-</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="section-box">
+        <div class="section-head">
+          <span>Search-Tree State Preview</span>
+          <span class="tag info" id="tr-ev-idx">Event 0</span>
+        </div>
+        <div class="section-body canvas-box">
+          <canvas class="maze" id="canvas-tr" width="400" height="280"></canvas>
+          <div class="playback">
+            <button class="btn sm" id="tr-prev">Prev</button>
+            <button class="btn sm primary" id="tr-play">Play Trace</button>
+            <button class="btn sm" id="tr-next">Next</button>
+            <button class="btn sm" id="tr-next-cut">Next Cutoff</button>
+          </div>
+          <div class="stat-strip" style="width:100%;margin:4px 0 0;">
+            <div class="stat-cell"><div class="k">Agent</div><div class="v" style="font-size:12px;" id="tr-agent">-</div></div>
+            <div class="stat-cell"><div class="k">[Alpha, Beta]</div><div class="v" style="font-size:12px;" id="tr-ab-win">[-inf, +inf]</div></div>
+            <div class="stat-cell"><div class="k">Value</div><div class="v" style="font-size:12px;" id="tr-val">-</div></div>
+          </div>
+          <div class="mono-line" id="tr-msg">Click Run Cutoff Trace to step through Pac-Man -&gt; Ghost 1 -&gt; Ghost 2 pruning.</div>
+        </div>
+      </div>
+
+      <div class="section-box">
+        <div class="section-head">
+          <span>Execution Event Log <span class="tag warn" id="tr-trunc-pill" style="display:none;margin-left:6px;"></span></span>
+          <span style="display:flex;gap:4px;">
+            <button class="btn sm active-filter" data-tr-filter="all">All</button>
+            <button class="btn sm" data-tr-filter="cutoffs">Cutoffs Only</button>
+            <button class="btn sm" data-tr-filter="root">Root Branches</button>
+          </span>
+        </div>
+        <div class="section-body" style="padding:0;">
+          <div class="trace-list" id="tr-list" style="border:none;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 5: 100 MS DEPTH RACE (ROLE 3B) ==================== -->
+  <section class="panel" id="tab-race">
+    <div class="cmd-strip">
+      <div class="field">
+        <label for="race-maze">Maze</label>
+        <select id="race-maze">
+          <option value="miniClassic">miniClassic (1 Ghost)</option>
+          <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
+          <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="race-ms">Time Budget</label>
+        <select id="race-ms">
+          <option value="50">50 ms</option>
+          <option value="100" selected>100 ms (Report Standard)</option>
+          <option value="200">200 ms</option>
+          <option value="400">400 ms</option>
+        </select>
+      </div>
+      <div class="field"><label for="race-offset">Start Step</label><input id="race-offset" type="number" min="0" max="20" value="0" style="width:72px"></div>
+      <button class="btn primary" id="btn-run-race">Run Timed Race</button>
+    </div>
+
+    <div class="grid-2">
+      <div class="section-box">
+        <div class="section-head"><span>Starting Maze Board</span></div>
+        <div class="section-body canvas-box"><canvas class="maze" id="canvas-race" width="400" height="280"></canvas></div>
+      </div>
+      <div class="section-box">
+        <div class="section-head"><span>Completed Depth per Algorithm</span></div>
+        <div class="section-body" id="race-results"><span class="muted">Click Run Timed Race to measure completed plies before the timer expires.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 6: BENCHMARKS & QUIZ ==================== -->
+  <section class="panel" id="tab-bench">
+    <div class="cmd-strip" style="align-items:center;">
+      <button class="btn primary" id="btn-run-bench">Re-Run Full Benchmark Suite (~40s)</button>
+      <span id="bench-status" class="muted">Loaded verified benchmark data from <code>results.json</code>.</span>
+    </div>
+
+    <div class="section-box">
+      <div class="section-head"><span>Experiment 1 (RQ1): Fixed-Depth Nodes Expanded (Log10 Scale)</span></div>
+      <div class="section-body">
+        <div class="svg-box" id="bench-rq1-svg" style="margin-bottom:10px;"></div>
+        <div class="tbl-scroll"><table id="bench-rq1-tbl"></table></div>
+      </div>
+    </div>
+
+    <div class="grid-even">
+      <div class="section-box">
+        <div class="section-head"><span>Experiment 2 (RQ2): 100 ms Per-Move Cap</span></div>
+        <div class="section-body" style="padding:0;"><div class="tbl-scroll" style="border:none;"><table id="bench-rq2-tbl"></table></div></div>
+      </div>
+      <div class="section-box">
+        <div class="section-head"><span>Experiment 3 (RQ3): Chasing vs. Random Ghosts</span></div>
+        <div class="section-body" style="padding:0;"><div class="tbl-scroll" style="border:none;"><table id="bench-rq3-tbl"></table></div></div>
+      </div>
+    </div>
+
+    <div class="section-box">
+      <div class="section-head">
+        <span>All-Roles Oral Defense Practice Bank (20 Questions)</span>
+        <span style="display:flex;gap:8px;align-items:center;">
+          <select id="quiz-filter" style="height:26px;font-size:12px;"></select>
+          <span class="tag ok" id="quiz-score">Mastered: 0 / 20</span>
+        </span>
+      </div>
+      <div class="section-body" id="quiz-list"></div>
+    </div>
+  </section>
+
+  <!-- ==================== SESSION RUN TRACKER ==================== -->
+  <section class="section-box" style="margin-top:16px;">
+    <div class="section-head">
+      <span>Session Run Tracker (Saved Automatically in Browser)</span>
+      <span style="display:flex;gap:6px;">
         <button class="btn sm" id="trk-csv">Export CSV</button>
         <button class="btn sm" id="trk-json">Export JSON</button>
         <button class="btn sm" id="trk-clear">Clear Log</button>
-      </div>
-      <div class="sunken tbl-scroll" style="max-height:200px;">
+      </span>
+    </div>
+    <div class="section-body" style="padding:0;">
+      <div class="tbl-scroll" style="max-height:220px;border:none;">
         <table>
           <thead>
             <tr><th>Time</th><th>Mode</th><th>Maze</th><th>Config</th><th>Nodes</th><th>Time (ms)</th><th>Outcome / Metric</th></tr>
@@ -1537,22 +1527,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
           </tbody>
         </table>
       </div>
-    </fieldset>
+    </div>
+  </section>
 
-    <!-- ==================== CREDITS & REFERENCES ==================== -->
-    <fieldset style="margin-bottom:4px;">
-      <legend>Credits, Code Attribution &amp; Academic References (See REFERENCES.md)</legend>
+  <!-- ==================== CREDITS & REFERENCES ==================== -->
+  <section class="section-box">
+    <div class="section-head"><span>Credits, Attribution &amp; Academic References (See REFERENCES.md)</span></div>
+    <div class="section-body">
       <ul class="credits-list" id="credits-list"></ul>
-    </fieldset>
-  </div>
+    </div>
+  </section>
+</main>
 
-  <!-- CLASSIC BOTTOM STATUS BAR -->
-  <div class="statusbar">
-    <div class="sb-pane" id="sb-msg">Ready.</div>
-    <div class="sb-pane" id="sb-mode">Active Tab: 1. Play &amp; Plot</div>
-    <div class="sb-pane" id="sb-host">Server: localhost</div>
+<!-- CLASSIC VS 2019 BOTTOM STATUS BAR -->
+<footer class="statusbar">
+  <div class="sb-left">
+    <span class="sb-msg" id="sb-msg">Ready.</span>
   </div>
-</div>
+  <div class="sb-right">
+    <span id="sb-mode">Play &amp; Plot</span>
+    <span id="sb-host">localhost</span>
+  </div>
+</footer>
 
 <script>
 (function() {
@@ -1600,23 +1596,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return data;
   }
 
-  // ---------------- CLASSIC SQUARE ARCADE MAZE RENDERER ----------------
+  // ---------------- CRISP SQUARE MAZE RENDERER ----------------
   function drawMaze(canvasId, st, actionDir) {
     const c = $(canvasId);
     if (!c || !st) return;
     const ctx = c.getContext("2d");
-    const cell = Math.max(22, Math.min(36, Math.floor(380 / st.width)));
+    const cell = Math.max(22, Math.min(36, Math.floor(390 / st.width)));
     const pad = 10;
     c.width = st.width * cell + pad * 2;
     c.height = st.height * cell + pad * 2;
 
-    ctx.fillStyle = "#000000";
+    ctx.fillStyle = "#111111";
     ctx.fillRect(0, 0, c.width, c.height);
 
     const showGrid = $("opt-grid") ? $("opt-grid").checked : true;
     const walls = new Set(st.walls.map(w => w[0] + "," + w[1]));
 
-    // Classic flat grid & Manhattan danger tiles
     if (showGrid) {
       for (let y = 0; y < st.height; y++) {
         for (let x = 0; x < st.width; x++) {
@@ -1628,44 +1623,44 @@ INDEX_HTML = r"""<!DOCTYPE html>
             if (d < minG) minG = d;
           });
           if (minG <= 1) {
-            ctx.fillStyle = "#400000";
+            ctx.fillStyle = "#4b181b";
             ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
           } else if (minG === 2) {
-            ctx.fillStyle = "#332600";
+            ctx.fillStyle = "#3a2e10";
             ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
           }
-          ctx.strokeStyle = "#222222";
+          ctx.strokeStyle = "#262626";
           ctx.lineWidth = 1;
           ctx.strokeRect(px + 0.5, py + 0.5, cell, cell);
         }
       }
     }
 
-    // Sharp double-framed classic arcade walls
+    // Crisp architectural square walls (Microsoft blue accent)
     st.walls.forEach(([x, y]) => {
       const px = pad + x * cell + 2, py = pad + y * cell + 2, s = cell - 4;
-      ctx.fillStyle = "#000088";
+      ctx.fillStyle = "#004578";
       ctx.fillRect(px, py, s, s);
-      ctx.strokeStyle = "#3366ff";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(px + 1, py + 1, s - 2, s - 2);
+      ctx.strokeStyle = "#0078d4";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(px + 0.75, py + 0.75, s - 1.5, s - 1.5);
     });
 
-    // Crisp square arcade food pellets
-    const dotSize = Math.max(4, Math.floor(cell * 0.18));
+    // Crisp pellets
+    const dotSize = Math.max(4, Math.floor(cell * 0.16));
     st.food.forEach(([x, y]) => {
       const cx = Math.floor(pad + (x + 0.5) * cell - dotSize / 2);
       const cy = Math.floor(pad + (y + 0.5) * cell - dotSize / 2);
-      ctx.fillStyle = "#ffffaa";
+      ctx.fillStyle = "#fff1a8";
       ctx.fillRect(cx, cy, dotSize, dotSize);
     });
 
-    // Classic yellow Pac-Man
+    // Pac-Man
     const [pmx, pmy] = st.pacman;
     const pcx = pad + (pmx + 0.5) * cell, pcy = pad + (pmy + 0.5) * cell;
-    const pr = cell * 0.38;
+    const pr = cell * 0.37;
     if (st.caught) {
-      ctx.strokeStyle = "#ff0000";
+      ctx.strokeStyle = "#e81123";
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(pcx - pr, pcy - pr); ctx.lineTo(pcx + pr, pcy + pr);
@@ -1674,7 +1669,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     } else {
       const dirAngle = { East: 0, South: Math.PI / 2, West: Math.PI, North: -Math.PI / 2 }[actionDir] ?? 0;
       const mouth = 0.23 * Math.PI;
-      ctx.fillStyle = "#ffff00";
+      ctx.fillStyle = "#ffb900";
       ctx.beginPath();
       ctx.moveTo(pcx, pcy);
       ctx.arc(pcx, pcy, pr, dirAngle + mouth, dirAngle + Math.PI * 2 - mouth);
@@ -1682,27 +1677,25 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ctx.fill();
     }
 
-    // Classic sharp arcade ghosts (Red Blinky, Cyan Inky)
-    const ghostColors = ["#ff0000", "#00ffff", "#ff80ff", "#ffaa00"];
+    // Ghosts
+    const ghostColors = ["#e81123", "#00b7c3", "#e3008c", "#f7630c"];
     st.ghosts.forEach(([gx, gy], idx) => {
       const cx = pad + (gx + 0.5) * cell, cy = pad + (gy + 0.5) * cell;
-      const r = Math.floor(cell * 0.36);
+      const r = Math.floor(cell * 0.35);
       ctx.fillStyle = ghostColors[idx % ghostColors.length];
-      ctx.fillRect(cx - r, cy - r * 0.3, r * 2, r * 1.15);
+      ctx.fillRect(cx - r, cy - r * 0.25, r * 2, r * 1.1);
       ctx.beginPath();
       ctx.arc(cx, cy - r * 0.2, r, Math.PI, 0);
       ctx.fill();
-      // Square pixel eyes
-      const ew = Math.max(3, Math.floor(r * 0.36));
+      const ew = Math.max(3, Math.floor(r * 0.35));
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(cx - r * 0.55, cy - r * 0.45, ew, ew);
       ctx.fillRect(cx + r * 0.15, cy - r * 0.45, ew, ew);
-      ctx.fillStyle = "#000080";
+      ctx.fillStyle = "#111111";
       ctx.fillRect(cx - r * 0.45, cy - r * 0.35, Math.max(2, ew - 2), Math.max(2, ew - 2));
       ctx.fillRect(cx + r * 0.25, cy - r * 0.35, Math.max(2, ew - 2), Math.max(2, ew - 2));
-      // Label
-      ctx.fillStyle = "#000000";
-      ctx.font = "bold " + Math.max(9, Math.floor(cell * 0.28)) + "px Courier New, monospace";
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold " + Math.max(9, Math.floor(cell * 0.27)) + "px Consolas, monospace";
       ctx.textAlign = "center";
       ctx.fillText("G" + (idx + 1), cx, cy + r * 0.68);
     });
@@ -1770,6 +1763,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   function renderPlayTimeline() {
     if (!playData) return;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const axisCol = isDark ? "#686868" : "#c8c6c4";
+    const textCol = isDark ? "#d4d4d4" : "#323130";
+    const plotBg = isDark ? "#1e1e1e" : "#ffffff";
+
     const frames = playData.frames;
     const W = 720, H = 165, padL = 44, padR = 14, padT = 16, padB = 24;
     const plotW = W - padL - padR, plotH = H - padT - padB;
@@ -1786,23 +1784,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const x = xAt(i);
       const bh = (f.nodes / maxN) * (plotH * 0.85);
       const active = (i === playIdx);
-      bars += `<rect x="${(x - bw/2).toFixed(1)}" y="${(padT + plotH - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${active ? '#000080' : '#a8b8d0'}" stroke="#444444" stroke-width="0.5" style="cursor:pointer" data-jump="${i}"><title>Step ${f.step}: Score=${f.state.score}, Nodes=${f.nodes}</title></rect>`;
+      bars += `<rect x="${(x - bw/2).toFixed(1)}" y="${(padT + plotH - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${active ? '#0078d4' : '#9cc7ec'}" style="cursor:pointer" data-jump="${i}"><title>Step ${f.step}: Score=${f.state.score}, Nodes=${f.nodes}</title></rect>`;
       pts.push(`${x.toFixed(1)},${yS(f.state.score).toFixed(1)}`);
       if (active) {
-        marker = `<rect x="${(x - 4).toFixed(1)}" y="${(yS(f.state.score) - 4).toFixed(1)}" width="8" height="8" fill="#8b0000" stroke="#000000" stroke-width="1"/>`;
+        marker = `<rect x="${(x - 3.5).toFixed(1)}" y="${(yS(f.state.score) - 3.5).toFixed(1)}" width="7" height="7" fill="#a4262c"/>`;
       }
     });
     const curX = xAt(playIdx);
     $("play-timeline-svg").innerHTML = `
       <svg viewBox="0 0 ${W} ${H}">
-        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="${plotBg}" stroke="${axisCol}" stroke-width="1"/>
         ${bars}
-        <polyline fill="none" stroke="#006400" stroke-width="2" points="${pts.join(" ")}"/>
-        <line x1="${curX.toFixed(1)}" y1="${padT}" x2="${curX.toFixed(1)}" y2="${padT + plotH}" stroke="#8b0000" stroke-dasharray="3,2" stroke-width="1"/>
+        <polyline fill="none" stroke="#107c10" stroke-width="2" points="${pts.join(" ")}"/>
+        <line x1="${curX.toFixed(1)}" y1="${padT}" x2="${curX.toFixed(1)}" y2="${padT + plotH}" stroke="#0078d4" stroke-dasharray="3,2" stroke-width="1.2"/>
         ${marker}
-        <text x="${padL - 4}" y="${padT + 9}" text-anchor="end" fill="#000000" font-family="Courier New, monospace" font-size="10">${maxS}</text>
-        <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" fill="#000000" font-family="Courier New, monospace" font-size="10">${minS}</text>
-        <text x="${W/2}" y="${H - 6}" text-anchor="middle" fill="#000000" font-family="Courier New, monospace" font-size="10">Green line = Score | Shaded bars = Nodes Expanded (max ${maxN}) | Click bar to jump</text>
+        <text x="${padL - 5}" y="${padT + 9}" text-anchor="end" fill="${textCol}" font-family="Consolas, monospace" font-size="10">${maxS}</text>
+        <text x="${padL - 5}" y="${padT + plotH}" text-anchor="end" fill="${textCol}" font-family="Consolas, monospace" font-size="10">${minS}</text>
+        <text x="${W/2}" y="${H - 6}" text-anchor="middle" fill="${textCol}" font-family="Segoe UI, sans-serif" font-size="10.5">Green line = Score | Blue bars = Nodes Expanded (max ${maxN}) | Click bar to jump</text>
       </svg>`;
     $("play-timeline-svg").querySelectorAll("[data-jump]").forEach(el => {
       el.addEventListener("click", () => { stopPlay(); renderPlayFrame(parseInt(el.getAttribute("data-jump"))); });
@@ -1929,7 +1927,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const b = c.eval_1step;
       return `
         <div class="cand-box ${c.chosen ? "chosen" : ""}">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
             <strong>${c.action}</strong>
             ${c.chosen ? '<span class="tag ok">CHOSEN</span>' : '<span class="tag">CANDIDATE</span>'}
           </div>
@@ -1994,7 +1992,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   function renderTraceList() {
     const list = filteredTraceEvents();
     if (!list.length) {
-      $("tr-list").innerHTML = '<div style="padding:8px;" class="muted">No events match filter.</div>';
+      $("tr-list").innerHTML = '<div style="padding:10px;" class="muted">No events match filter.</div>';
       return;
     }
     $("tr-list").innerHTML = list.map(ev => {
@@ -2002,7 +2000,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const badge = ev.type === "alpha_cutoff" ? '<span class="tag bad">ALPHA CUT</span>'
         : ev.type === "beta_cutoff" ? '<span class="tag warn">BETA CUT</span>'
         : ev.type === "leaf" ? `<span class="tag info">LEAF ${ev.value}</span>`
-        : `<span>[${ev.alpha_after}, ${ev.beta_after}]</span>`;
+        : `<span class="muted">[${ev.alpha_after}, ${ev.beta_after}]</span>`;
       return `<div class="trace-item ${ev.type}" data-evid="${ev.id}"><span>${pad}#${ev.id} ${ev.msg}</span>${badge}</div>`;
     }).join("");
     $("tr-list").querySelectorAll(".trace-item").forEach(el => {
@@ -2038,7 +2036,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       $("tk-pruned").textContent = s.pruned_siblings_total;
       const tp = $("tr-trunc-pill");
       if (s.truncated) {
-        tp.textContent = `TRUNCATED: first ${s.events_captured} events`;
+        tp.textContent = `Truncated: first ${s.events_captured} events`;
         tp.style.display = "inline-block";
       } else {
         tp.style.display = "none";
@@ -2092,12 +2090,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const maxD = Math.max(1, ...data.results.map(r => r.completed_depth));
       const cls = ["mm", "ab", "ao"];
       $("race-results").innerHTML = data.results.map((r, i) => `
-        <div style="margin-bottom:12px;">
-          <div style="display:flex;justify-content:space-between;margin-bottom:3px;font-family:var(--font-mono);font-size:11px;">
+        <div style="margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px;font-size:12px;">
             <strong>${r.label}</strong>
-            <span>Depth=<strong>${r.completed_depth}</strong> | Move=${r.action} | Nodes=${r.nodes.toLocaleString()} | ${r.elapsed_ms} ms</span>
+            <span><code>Depth ${r.completed_depth}</code> &bull; Move <code>${r.action}</code> &bull; <code>${r.nodes.toLocaleString()}</code> nodes &bull; <code>${r.elapsed_ms} ms</code></span>
           </div>
-          <div class="meter-well">
+          <div class="meter-track">
             <div class="meter-fill ${cls[i]}" style="width:${(r.completed_depth / maxD) * 100}%;"></div>
           </div>
         </div>
@@ -2112,6 +2110,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   // ---------------- TAB 6: BENCHMARKS & QUIZ ----------------
   function renderBenchmarks(res) {
     if (!res) return;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const axisCol = isDark ? "#686868" : "#c8c6c4";
+    const textCol = isDark ? "#d4d4d4" : "#323130";
+    const plotBg = isDark ? "#1e1e1e" : "#ffffff";
+
     const e1 = res.exp1_fixed_depth || [];
     const d4 = res.exp1_smallClassic_depth4;
     const rows = e1.map(r => ({
@@ -2140,18 +2143,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     let svgBars = "";
     rows.forEach((r, idx) => {
       const gx = padL + idx * gW + gW / 2;
-      [[r.mm, "#8b0000", -1], [r.ab, "#005580", 0], [r.ao, "#006400", 1]].forEach(([val, col, off]) => {
+      [[r.mm, "#a4262c", -1], [r.ab, "#0078d4", 0], [r.ao, "#107c10", 1]].forEach(([val, col, off]) => {
         const h = (Math.log10(Math.max(1, val)) / maxLog) * plotH;
         const x = gx + off * (bW + 2) - bW / 2;
-        svgBars += `<rect x="${x.toFixed(1)}" y="${(padT + plotH - h).toFixed(1)}" width="${bW.toFixed(1)}" height="${h.toFixed(1)}" fill="${col}" stroke="#000000" stroke-width="0.7"><title>${r.label}: ${Math.round(val).toLocaleString()} nodes</title></rect>`;
+        svgBars += `<rect x="${x.toFixed(1)}" y="${(padT + plotH - h).toFixed(1)}" width="${bW.toFixed(1)}" height="${h.toFixed(1)}" fill="${col}"><title>${r.label}: ${Math.round(val).toLocaleString()} nodes</title></rect>`;
       });
-      svgBars += `<text x="${gx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="#000000" font-family="Courier New, monospace" font-size="11">${r.label}</text>`;
+      svgBars += `<text x="${gx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="${textCol}" font-family="Segoe UI, sans-serif" font-size="11">${r.label}</text>`;
     });
     $("bench-rq1-svg").innerHTML = `
       <svg viewBox="0 0 ${W} ${H}">
-        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="${plotBg}" stroke="${axisCol}" stroke-width="1"/>
         ${svgBars}
-        <text x="${padL}" y="12" fill="#000000" font-family="Courier New, monospace" font-size="11">Log10 Nodes Expanded: Dark Red = Minimax | Navy Blue = AB-Default | Dark Green = AB-Ordered</text>
+        <text x="${padL}" y="12" fill="${textCol}" font-family="Segoe UI, sans-serif" font-size="11">Log10 Nodes Expanded: Red = Minimax | Blue = AB-Default | Green = AB-Ordered</text>
       </svg>`;
 
     $("bench-rq1-tbl").innerHTML = `<thead><tr><th>Config</th><th>Minimax Nodes</th><th>AB-Default</th><th>AB-Ordered</th><th>Node Cut</th><th>Speedup</th><th>Match</th></tr></thead><tbody>` +
@@ -2171,6 +2174,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     setStatus("Running full empirical benchmark suite (~40s)...");
     try {
       const d = await apiPost("/api/benchmark", {});
+      META.results = d.results;
       renderBenchmarks(d.results);
       $("bench-status").textContent = "Done. Updated results.json and results_summary.csv.";
       addLog("Benchmark", "All 3 Mazes", "Full RQ1+RQ2+RQ3", "All states", "~40s", "Updated results.json & CSV");
@@ -2188,11 +2192,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const done = quizMastered.has(q.id);
       return `
         <div class="qa-item">
-          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+          <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;">
             <div><span class="tag info">${q.tag}</span> <strong>Q${q.id}:</strong> ${q.question}</div>
-            <div style="display:flex;gap:4px;flex-shrink:0;">
+            <div style="display:flex;gap:6px;flex-shrink:0;">
               <button class="btn sm" data-rev="${q.id}">Answer</button>
-              <button class="btn sm ${done ? "active-filter" : ""}" data-mast="${q.id}">${done ? "[X] Known" : "[ ] Mark"}</button>
+              <button class="btn sm ${done ? "active-filter" : ""}" data-mast="${q.id}">${done ? "Known" : "Mark Known"}</button>
             </div>
           </div>
           <div class="qa-ans" id="qa-ans-${q.id}"><strong>Model Answer:</strong> ${q.answer}</div>
@@ -2220,14 +2224,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const t = btn.getAttribute("data-tab");
       document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("active", b === btn));
       document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "tab-" + t));
-      $("sb-mode").textContent = "Active Tab: " + btn.textContent;
+      $("sb-mode").textContent = btn.textContent;
     });
   });
 
   $("theme-btn").addEventListener("click", () => {
-    const isPaper = document.documentElement.getAttribute("data-theme") === "paper";
-    document.documentElement.setAttribute("data-theme", isPaper ? "classic" : "paper");
-    $("theme-btn").textContent = isPaper ? "Style: Classic Gray" : "Style: Paper B&W";
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+    $("theme-btn").textContent = isDark ? "Dark Mode (VS 2019)" : "Light Mode (Fluent 2020)";
+    if (playData) renderPlayTimeline();
+    if (META && META.results) renderBenchmarks(META.results);
   });
 
   $("trk-clear").addEventListener("click", () => { runLog = []; savePersist(); renderTracker(); setStatus("Cleared session run log."); });
@@ -2253,7 +2259,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   async function init() {
     loadPersist();
     renderTracker();
-    $("sb-host").textContent = "Host: " + window.location.host;
+    $("sb-host").textContent = window.location.host;
     const r = await fetch("/api/meta");
     META = await r.json();
     drawMaze("canvas-play", META.mazes.smallClassic.state, "East");
