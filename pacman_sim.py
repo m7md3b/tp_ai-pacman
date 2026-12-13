@@ -39,6 +39,7 @@ Quick Usage:
   python pacman_sim.py --timed-race       # Role 3: Live 100 ms depth race
   python pacman_sim.py --quiz             # All:    20-question defense drill
   python pacman_sim.py --benchmark        # Full RQ1 / RQ2 / RQ3 benchmark suite
+  python pacman_sim.py --web              # Launch interactive Web GUI & Tracer
 """
 
 import argparse
@@ -1101,9 +1102,10 @@ def run_interactive_menu() -> None:
         print("  5. [Play Custom Game]        Watch Pac-Man Live (Chasing vs. Random Ghosts)")
         print("  6. [All Members - Defense]   Oral Defense Q&A Practice Drill (20 Q&As)")
         print("  7. [Full Benchmark]          Run RQ1 / RQ2 / RQ3 Suite & Save CSV/JSON")
+        print("  8. [Web GUI Visualizer]      Launch Browser Visualizer, Tree Tracer & Tracker")
         print("  0. Exit")
         print("-" * 74)
-        choice = input("Select an option (0-7): ").strip()
+        choice = input("Select an option (0-8): ").strip()
 
         if choice == "0":
             print("Goodbye!")
@@ -1155,8 +1157,11 @@ def run_interactive_menu() -> None:
             run_defense_quiz(num_questions=max(1, min(20, n_q)))
         elif choice == "7":
             run_full_benchmark()
+        elif choice == "8":
+            import web_lab
+            web_lab.serve(port=8765, open_browser=True)
         else:
-            print("Invalid option. Please choose 0 through 7.")
+            print("Invalid option. Please choose 0 through 8.")
 
 
 def main() -> None:
@@ -1173,6 +1178,9 @@ def main() -> None:
     parser.add_argument("--timed-race", action="store_true", help="Role 3B: Run 100 ms iterative-deepening depth race")
     parser.add_argument("--quiz", action="store_true", help="All Roles: Oral defense Q&A drill")
     parser.add_argument("--benchmark", action="store_true", help="Run full RQ1/RQ2/RQ3 empirical benchmark suite")
+    parser.add_argument("--web", action="store_true", help="Launch interactive Web GUI visualizer & tracer")
+    parser.add_argument("--port", type=int, default=8765, help="Port for --web server (default 8765)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser with --web")
     parser.add_argument("--agent", choices=["minimax", "alphabeta", "alphabeta_ordered"], default="alphabeta_ordered")
     parser.add_argument("--depth", type=int, default=3)
     parser.add_argument("--maze", choices=list(MAZES.keys()), default="smallClassic")
@@ -1181,7 +1189,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    if args.benchmark:
+    if args.web:
+        import web_lab
+        web_lab.serve(port=args.port, open_browser=not args.no_browser)
+    elif args.benchmark:
         run_full_benchmark()
     elif args.compare:
         run_role1_side_by_side(maze_name=args.maze, depth=args.depth, ghost_policy=args.ghosts, steps_limit=args.steps)

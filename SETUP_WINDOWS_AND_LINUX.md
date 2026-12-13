@@ -13,12 +13,9 @@ The core Pac-Man Adversarial Search Lab (`pacman_sim.py`) uses **Python 3 standa
    ```powershell
    py --version
    ```
-3. **Run the Interactive All-Roles Lab:**
-   - **Easiest way:** Double-click `run_windows.bat`.
-   - **Or from PowerShell / CMD inside this folder:**
-     ```powershell
-     py -3 pacman_sim.py
-     ```
+3. **Run the Interactive Web GUI Visualizer (Recommended) or Terminal Lab:**
+   - **Web GUI (Easiest):** Double-click `run_web_windows.bat` (opens `http://127.0.0.1:8765` in your browser).
+   - **Terminal Menu:** Double-click `run_windows.bat` (or run `py -3 pacman_sim.py` / `py -3 pacman_sim.py --web`).
 4. **Optional (only if you want to regenerate PNG charts):**
    ```powershell
    py -3 -m pip install -r requirements-charts.txt
@@ -33,14 +30,12 @@ The core Pac-Man Adversarial Search Lab (`pacman_sim.py`) uses **Python 3 standa
    ```bash
    python3 --version
    ```
-2. **Run the Interactive All-Roles Lab:**
+2. **Run the Interactive Web GUI Visualizer or Terminal Lab:**
    ```bash
-   chmod +x run_linux.sh
+   chmod +x run_linux.sh run_web_linux.sh
+   ./run_web_linux.sh     # Launches Web GUI Visualizer & Tracer at http://127.0.0.1:8765
+   # OR terminal menu:
    ./run_linux.sh
-   ```
-   Or directly:
-   ```bash
-   python3 pacman_sim.py
    ```
 3. **Optional (only if you want to regenerate PNG charts):**
    ```bash
@@ -55,7 +50,12 @@ The core Pac-Man Adversarial Search Lab (`pacman_sim.py`) uses **Python 3 standa
 Replace `python3` with `py -3` on Windows:
 
 ```bash
-# Interactive menu covering all 3 roles + oral Q&A quiz
+# Launch interactive Web GUI Visualizer, Tree Tracer & Session Tracker (http://127.0.0.1:8765)
+python3 web_lab.py
+# Or via pacman_sim.py flag:
+python3 pacman_sim.py --web
+
+# Interactive terminal menu covering all 3 roles + oral Q&A quiz
 python3 pacman_sim.py
 
 # Role 1: Live side-by-side comparison (Minimax vs. Alpha-Beta) + PEAS score log

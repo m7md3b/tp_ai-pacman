@@ -11,6 +11,12 @@ Modeled on the **UC Berkeley CS188 Pac-Man AI Projects** multi-agent benchmark f
 
 ## Quick Start (Windows & Linux)
 
+### Option A: Interactive Web GUI Visualizer & Tracer (Recommended)
+- **Windows:** Double-click `run_web_windows.bat` (or run `py -3 web_lab.py` / `py -3 pacman_sim.py --web`).
+- **Linux / macOS:** Run `./run_web_linux.sh` (or `python3 web_lab.py` / `python3 pacman_sim.py --web`).
+- Opens `http://127.0.0.1:8765` in your browser with zero external packages: live animated Pac-Man maze canvas, ghost danger zones, step scrubber, score/nodes timeline chart, Role 1/2/3 analyzers, interactive Alpha-Beta cutoff tree tracer, 100 ms race, live RQ1-RQ3 benchmarks, 20-question defense quiz, and CSV/JSON session run tracker.
+
+### Option B: Terminal CLI Interactive Menu
 - **Windows:** Double-click `run_windows.bat` (or run `py -3 pacman_sim.py` in PowerShell / CMD).
 - **Linux / macOS:** Run `./run_linux.sh` (or `python3 pacman_sim.py`).
 
@@ -31,6 +37,7 @@ Every team member can launch `pacman_sim.py` and step through every part of the 
 | **5** | `--play` | **Live ASCII Practice** | Watch Pac-Man navigate `miniClassic`, `smallClassic`, or `mediumClassic` against chasing or random ghosts. |
 | **6** | `--quiz` | **All Members: Defense Drill** | Interactive 20-question oral defense practice covering all roles, theory, results, and ethics. |
 | **7** | `--benchmark` | **Full Empirical Suite** | Reproduces all RQ1 / RQ2 / RQ3 measurements into `results.json` and `results_summary.csv`. |
+| **8** | `--web` | **Web GUI & Tracer** | Launches the local browser GUI (`web_lab.py`) with animated maze, cutoff tree explorer, timeline charts & run tracker. |
 
 ---
 
@@ -47,9 +54,12 @@ Every team member can launch `pacman_sim.py` and step through every part of the 
 ```text
 .
 ├── pacman_sim.py                  # Core zero-dependency simulator & interactive all-roles lab
+├── web_lab.py                     # Zero-dependency Web GUI visualizer, tree tracer & run tracker
 ├── generate_charts.py             # Monochrome 300 DPI matplotlib chart generator (optional)
-├── run_windows.bat                # One-click Windows launcher
-├── run_linux.sh                   # Linux / macOS bash launcher
+├── run_windows.bat                # One-click Windows CLI launcher
+├── run_linux.sh                   # Linux / macOS bash CLI launcher
+├── run_web_windows.bat            # One-click Windows Web GUI launcher
+├── run_web_linux.sh               # Linux / macOS bash Web GUI launcher
 ├── requirements-charts.txt        # Optional chart dependencies (matplotlib, pillow)
 ├── SETUP_WINDOWS_AND_LINUX.md     # Cross-platform installation & CLI walkthrough
 ├── REFERENCES.md                  # Full credits, code attribution, 10 academic papers & BibTeX
