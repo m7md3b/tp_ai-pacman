@@ -5,37 +5,37 @@
       {
         "maze": "miniClassic",
         "depth": 2,
-        "root_value": -41.4,
-        "minimax_nodes": 30,
-        "alphabeta_default_nodes": 21,
-        "alphabeta_ordered_nodes": 17,
+        "root_value": -57.4,
+        "minimax_nodes": 63,
+        "alphabeta_default_nodes": 33,
+        "alphabeta_ordered_nodes": 29,
         "exact_match": true
       },
       {
         "maze": "miniClassic",
         "depth": 3,
-        "root_value": -28.4,
-        "minimax_nodes": 158,
-        "alphabeta_default_nodes": 87,
-        "alphabeta_ordered_nodes": 43,
+        "root_value": -46.067,
+        "minimax_nodes": 447,
+        "alphabeta_default_nodes": 150,
+        "alphabeta_ordered_nodes": 95,
         "exact_match": true
       },
       {
         "maze": "smallClassic",
         "depth": 2,
-        "root_value": -111.833,
-        "minimax_nodes": 490,
-        "alphabeta_default_nodes": 232,
-        "alphabeta_ordered_nodes": 151,
+        "root_value": -143.833,
+        "minimax_nodes": 1071,
+        "alphabeta_default_nodes": 376,
+        "alphabeta_ordered_nodes": 220,
         "exact_match": true
       },
       {
         "maze": "smallClassic",
         "depth": 3,
-        "root_value": -99.0,
-        "minimax_nodes": 9958,
-        "alphabeta_default_nodes": 3723,
-        "alphabeta_ordered_nodes": 1352,
+        "root_value": -131.0,
+        "minimax_nodes": 30739,
+        "alphabeta_default_nodes": 4105,
+        "alphabeta_ordered_nodes": 1595,
         "exact_match": true
       }
     ]
@@ -45,93 +45,93 @@
       "maze": "miniClassic",
       "depth": 2,
       "sample_states": 5,
-      "minimax_avg_nodes": 41.6,
-      "minimax_avg_ms": 0.119,
-      "ab_default_avg_nodes": 32.6,
-      "ab_default_avg_ms": 0.087,
-      "ab_ordered_avg_nodes": 21.4,
-      "ab_ordered_avg_ms": 0.106,
+      "minimax_avg_nodes": 89.4,
+      "minimax_avg_ms": 0.252,
+      "ab_default_avg_nodes": 48.0,
+      "ab_default_avg_ms": 0.161,
+      "ab_ordered_avg_nodes": 36.8,
+      "ab_ordered_avg_ms": 0.209,
       "identical_decisions": true,
-      "ab_default_reduction_pct": 21.63,
-      "ab_ordered_reduction_pct": 48.56,
-      "ab_default_speedup": 1.37,
-      "ab_ordered_speedup": 1.12
+      "ab_default_reduction_pct": 46.31,
+      "ab_ordered_reduction_pct": 58.84,
+      "ab_default_speedup": 1.57,
+      "ab_ordered_speedup": 1.21
     },
     {
       "maze": "miniClassic",
       "depth": 3,
       "sample_states": 5,
-      "minimax_avg_nodes": 227.0,
-      "minimax_avg_ms": 0.53,
-      "ab_default_avg_nodes": 162.4,
-      "ab_default_avg_ms": 0.399,
-      "ab_ordered_avg_nodes": 66.4,
-      "ab_ordered_avg_ms": 0.31,
+      "minimax_avg_nodes": 692.0,
+      "minimax_avg_ms": 1.906,
+      "ab_default_avg_nodes": 216.0,
+      "ab_default_avg_ms": 0.739,
+      "ab_ordered_avg_nodes": 125.4,
+      "ab_ordered_avg_ms": 0.747,
       "identical_decisions": true,
-      "ab_default_reduction_pct": 28.46,
-      "ab_ordered_reduction_pct": 70.75,
-      "ab_default_speedup": 1.33,
-      "ab_ordered_speedup": 1.71
+      "ab_default_reduction_pct": 68.79,
+      "ab_ordered_reduction_pct": 81.88,
+      "ab_default_speedup": 2.58,
+      "ab_ordered_speedup": 2.55
     },
     {
       "maze": "miniClassic",
       "depth": 4,
       "sample_states": 5,
-      "minimax_avg_nodes": 1143.0,
-      "minimax_avg_ms": 2.552,
-      "ab_default_avg_nodes": 635.2,
-      "ab_default_avg_ms": 1.609,
-      "ab_ordered_avg_nodes": 194.2,
-      "ab_ordered_avg_ms": 0.891,
+      "minimax_avg_nodes": 5142.2,
+      "minimax_avg_ms": 14.077,
+      "ab_default_avg_nodes": 832.8,
+      "ab_default_avg_ms": 2.793,
+      "ab_ordered_avg_nodes": 419.6,
+      "ab_ordered_avg_ms": 2.453,
       "identical_decisions": true,
-      "ab_default_reduction_pct": 44.43,
-      "ab_ordered_reduction_pct": 83.01,
-      "ab_default_speedup": 1.59,
-      "ab_ordered_speedup": 2.86
+      "ab_default_reduction_pct": 83.8,
+      "ab_ordered_reduction_pct": 91.84,
+      "ab_default_speedup": 5.04,
+      "ab_ordered_speedup": 5.74
     },
     {
       "maze": "smallClassic",
       "depth": 2,
       "sample_states": 5,
-      "minimax_avg_nodes": 448.6,
-      "minimax_avg_ms": 1.228,
-      "ab_default_avg_nodes": 294.6,
-      "ab_default_avg_ms": 0.88,
-      "ab_ordered_avg_nodes": 137.6,
-      "ab_ordered_avg_ms": 0.755,
+      "minimax_avg_nodes": 1004.8,
+      "minimax_avg_ms": 3.317,
+      "ab_default_avg_nodes": 343.0,
+      "ab_default_avg_ms": 1.207,
+      "ab_ordered_avg_nodes": 157.8,
+      "ab_ordered_avg_ms": 1.079,
       "identical_decisions": true,
-      "ab_default_reduction_pct": 34.33,
-      "ab_ordered_reduction_pct": 69.33,
-      "ab_default_speedup": 1.4,
-      "ab_ordered_speedup": 1.63
+      "ab_default_reduction_pct": 65.86,
+      "ab_ordered_reduction_pct": 84.3,
+      "ab_default_speedup": 2.75,
+      "ab_ordered_speedup": 3.07
     },
     {
       "maze": "smallClassic",
       "depth": 3,
       "sample_states": 5,
-      "minimax_avg_nodes": 7770.2,
-      "minimax_avg_ms": 23.507,
-      "ab_default_avg_nodes": 3672.8,
-      "ab_default_avg_ms": 10.857,
-      "ab_ordered_avg_nodes": 1017.0,
-      "ab_ordered_avg_ms": 5.684,
+      "minimax_avg_nodes": 26119.2,
+      "minimax_avg_ms": 92.069,
+      "ab_default_avg_nodes": 4173.8,
+      "ab_default_avg_ms": 14.537,
+      "ab_ordered_avg_nodes": 1191.0,
+      "ab_ordered_avg_ms": 7.569,
       "identical_decisions": true,
-      "ab_default_reduction_pct": 52.73,
-      "ab_ordered_reduction_pct": 86.91,
-      "ab_default_speedup": 2.17,
-      "ab_ordered_speedup": 4.14
+      "ab_default_reduction_pct": 84.02,
+      "ab_ordered_reduction_pct": 95.44,
+      "ab_default_speedup": 6.33,
+      "ab_ordered_speedup": 12.16
     }
   ],
   "exp1_smallClassic_depth4": {
     "maze": "smallClassic",
     "depth": 4,
-    "minimax_nodes": 110861,
-    "minimax_ms": 300.1,
+    "minimax_nodes": 508639,
+    "minimax_ms": 1588.7,
     "minimax_timed_out_5s": false,
-    "ab_default_nodes": 29856,
-    "ab_default_ms": 83.44,
-    "ab_ordered_nodes": 8300,
-    "ab_ordered_ms": 44.82
+    "ab_default_nodes": 37667,
+    "ab_default_ms": 128.9,
+    "ab_ordered_nodes": 11991,
+    "ab_ordered_ms": 81.08
   },
   "exp2_time_budget_100ms": [
     {
@@ -139,11 +139,11 @@
       "agent": "minimax",
       "time_limit_ms": 100.0,
       "games": 5,
-      "win_rate_pct": 0.0,
-      "avg_score": -333.8,
-      "avg_depth": 3.51,
-      "max_depth": 8,
-      "avg_steps": 31.8
+      "win_rate_pct": 40.0,
+      "avg_score": 261.0,
+      "avg_depth": 2.95,
+      "max_depth": 4,
+      "avg_steps": 53.0
     },
     {
       "maze": "smallClassic",
@@ -151,21 +151,21 @@
       "time_limit_ms": 100.0,
       "games": 5,
       "win_rate_pct": 0.0,
-      "avg_score": -200.8,
-      "avg_depth": 4.49,
-      "max_depth": 8,
-      "avg_steps": 38.8
+      "avg_score": -163.4,
+      "avg_depth": 3.97,
+      "max_depth": 5,
+      "avg_steps": 55.4
     },
     {
       "maze": "smallClassic",
       "agent": "alphabeta_ordered",
       "time_limit_ms": 100.0,
       "games": 5,
-      "win_rate_pct": 0.0,
-      "avg_score": -303.4,
-      "avg_depth": 4.6,
-      "max_depth": 5,
-      "avg_steps": 33.4
+      "win_rate_pct": 20.0,
+      "avg_score": -32.0,
+      "avg_depth": 4.3,
+      "max_depth": 8,
+      "avg_steps": 54.0
     },
     {
       "maze": "mediumClassic",
@@ -173,10 +173,10 @@
       "time_limit_ms": 100.0,
       "games": 5,
       "win_rate_pct": 0.0,
-      "avg_score": 43.6,
-      "avg_depth": 3.14,
-      "max_depth": 4,
-      "avg_steps": 50.4
+      "avg_score": 239.4,
+      "avg_depth": 2.92,
+      "max_depth": 3,
+      "avg_steps": 58.6
     },
     {
       "maze": "mediumClassic",
@@ -184,10 +184,10 @@
       "time_limit_ms": 100.0,
       "games": 5,
       "win_rate_pct": 0.0,
-      "avg_score": -72.4,
-      "avg_depth": 4.17,
+      "avg_score": 160.2,
+      "avg_depth": 3.83,
       "max_depth": 5,
-      "avg_steps": 44.4
+      "avg_steps": 59.8
     },
     {
       "maze": "mediumClassic",
@@ -195,10 +195,10 @@
       "time_limit_ms": 100.0,
       "games": 5,
       "win_rate_pct": 0.0,
-      "avg_score": 3.0,
-      "avg_depth": 4.25,
+      "avg_score": 321.2,
+      "avg_depth": 4.17,
       "max_depth": 5,
-      "avg_steps": 51.0
+      "avg_steps": 64.8
     }
   ],
   "exp3_ghost_policies": [
@@ -208,11 +208,11 @@
       "agent": "minimax",
       "depth": 2,
       "games": 10,
-      "win_rate_pct": 10.0,
-      "avg_score": -268.8,
-      "avg_steps": 42.8,
-      "avg_nodes_per_move": 259.2,
-      "avg_ms_per_move": 0.64
+      "win_rate_pct": 0.0,
+      "avg_score": -405.8,
+      "avg_steps": 25.8,
+      "avg_nodes_per_move": 591.7,
+      "avg_ms_per_move": 1.73
     },
     {
       "maze": "smallClassic",
@@ -221,10 +221,10 @@
       "depth": 2,
       "games": 10,
       "win_rate_pct": 10.0,
-      "avg_score": -193.6,
-      "avg_steps": 49.6,
-      "avg_nodes_per_move": 93.3,
-      "avg_ms_per_move": 0.44
+      "avg_score": -244.2,
+      "avg_steps": 29.2,
+      "avg_nodes_per_move": 125.2,
+      "avg_ms_per_move": 0.75
     },
     {
       "maze": "smallClassic",
@@ -232,11 +232,11 @@
       "agent": "alphabeta_ordered",
       "depth": 3,
       "games": 10,
-      "win_rate_pct": 10.0,
-      "avg_score": -218.5,
-      "avg_steps": 44.5,
-      "avg_nodes_per_move": 635.8,
-      "avg_ms_per_move": 2.91
+      "win_rate_pct": 20.0,
+      "avg_score": -57.3,
+      "avg_steps": 53.3,
+      "avg_nodes_per_move": 798.6,
+      "avg_ms_per_move": 4.08
     },
     {
       "maze": "smallClassic",
@@ -245,10 +245,10 @@
       "depth": 2,
       "games": 10,
       "win_rate_pct": 80.0,
-      "avg_score": 619.5,
-      "avg_steps": 92.5,
-      "avg_nodes_per_move": 308.2,
-      "avg_ms_per_move": 0.69
+      "avg_score": 815.4,
+      "avg_steps": 95.6,
+      "avg_nodes_per_move": 642.5,
+      "avg_ms_per_move": 1.69
     },
     {
       "maze": "smallClassic",
@@ -256,11 +256,11 @@
       "agent": "alphabeta_ordered",
       "depth": 2,
       "games": 10,
-      "win_rate_pct": 80.0,
-      "avg_score": 621.1,
-      "avg_steps": 94.9,
-      "avg_nodes_per_move": 92.8,
-      "avg_ms_per_move": 0.39
+      "win_rate_pct": 60.0,
+      "avg_score": 723.2,
+      "avg_steps": 103.8,
+      "avg_nodes_per_move": 138.7,
+      "avg_ms_per_move": 0.73
     },
     {
       "maze": "smallClassic",
@@ -268,11 +268,11 @@
       "agent": "alphabeta_ordered",
       "depth": 3,
       "games": 10,
-      "win_rate_pct": 70.0,
-      "avg_score": 507.3,
-      "avg_steps": 94.7,
-      "avg_nodes_per_move": 566.6,
-      "avg_ms_per_move": 2.37
+      "win_rate_pct": 60.0,
+      "avg_score": 763.1,
+      "avg_steps": 103.9,
+      "avg_nodes_per_move": 978.6,
+      "avg_ms_per_move": 4.73
     }
   ]
 }

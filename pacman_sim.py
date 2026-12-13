@@ -74,8 +74,10 @@ def clear_screen() -> None:
 
 
 # ----------------------------------------------------------------------------
-# 1. MAZE LAYOUTS (% = wall, . = food dot, P = Pac-Man, G = Ghost)
+# 1. MAZE LAYOUTS (% = wall, . = food dot, o = power capsule, P = Pac-Man, G = Ghost)
 # ----------------------------------------------------------------------------
+SCARED_TIME = 12  # Turns ghosts stay scared after Pac-Man eats a power capsule
+
 MAZES: Dict[str, List[str]] = {
     "miniClassic": [
         "%%%%%%%",
@@ -83,27 +85,27 @@ MAZES: Dict[str, List[str]] = {
         "%.%.%.%",
         "%.....%",
         "%.%.%.%",
-        "%.... %",
+        "%o... %",
         "%%%%%%%",
     ],
     "smallClassic": [
         "%%%%%%%%%%%",
-        "%P........%",
+        "%P.......o%",
         "%.%%.%.%%.%",
         "%...G.G...%",
         "%.%%.%.%%.%",
-        "%.........%",
+        "%o........%",
         "%%%%%%%%%%%",
     ],
     "mediumClassic": [
         "%%%%%%%%%%%%%%%",
-        "%P............%",
+        "%P...........o%",
         "%.%%.%%%%%.%%.%",
         "%....G...G....%",
         "%.%%.%.%.%.%%.%",
         "%.............%",
         "%.%%.%%%%%.%%.%",
-        "%.............%",
+        "%o............%",
         "%%%%%%%%%%%%%%%",
     ],
 }
@@ -113,8 +115,11 @@ ACTIONS = {
     "South": (0, 1),
     "East": (1, 0),
     "West": (-1, 0),
+    "Stop": (0, 0),
 }
-ACTION_ORDER = ["North", "South", "East", "West"]
+PACMAN_ACTION_ORDER = ["North", "South", "East", "West", "Stop"]
+GHOST_ACTION_ORDER = ["North", "South", "East", "West"]
+ACTION_ORDER = PACMAN_ACTION_ORDER
 
 
 # ----------------------------------------------------------------------------
@@ -127,7 +132,10 @@ class GameState:
     height: int
     pacman: Tuple[int, int]
     ghosts: Tuple[Tuple[int, int], ...]
+    ghost_spawns: Tuple[Tuple[int, int], ...]
+    scared_timers: Tuple[int, ...]
     food: frozenset
+    capsules: frozenset
     score: int
     steps: int = 0
     caught: bool = False
@@ -147,9 +155,14 @@ class GameState:
     def legal_actions(self, agent_index: int) -> List[str]:
         if self.is_terminal():
             return []
-        x, y = self.pacman if agent_index == 0 else self.ghosts[agent_index - 1]
+        if agent_index == 0:
+            x, y = self.pacman
+            order = PACMAN_ACTION_ORDER
+        else:
+            x, y = self.ghosts[agent_index - 1]
+            order = GHOST_ACTION_ORDER
         moves = []
-        for name in ACTION_ORDER:
+        for name in order:
             dx, dy = ACTIONS[name]
             nx, ny = x + dx, y + dy
             if (nx, ny) not in self.walls and 0 <= nx < self.width and 0 <= ny < self.height:
@@ -161,23 +174,46 @@ class GameState:
         if agent_index == 0:
             nx, ny = self.pacman[0] + dx, self.pacman[1] + dy
             new_pac = (nx, ny)
-            new_score = self.score - 1  # -1 per time step
+            new_score = self.score - 1  # -1 per time step (including Stop)
             new_food = self.food
-            caught = new_pac in self.ghosts
-            if caught:
-                new_score -= 500
-            elif new_pac in new_food:
-                new_food = new_food - {new_pac}
-                new_score += 10
-                if len(new_food) == 0:
-                    new_score += 500
+            new_capsules = self.capsules
+            ghosts_list = list(self.ghosts)
+            timers_list = list(self.scared_timers)
+            caught = False
+
+            # Check ghost collision first: active ghost catches Pac-Man (-500),
+            # scared ghost is eaten (+200) and returns to its spawn tile.
+            for idx, gpos in enumerate(ghosts_list):
+                if gpos == new_pac:
+                    if timers_list[idx] == 0:
+                        caught = True
+                        new_score -= 500
+                        break
+                    else:
+                        new_score += 200
+                        ghosts_list[idx] = self.ghost_spawns[idx]
+                        timers_list[idx] = 0
+
+            if not caught:
+                if new_pac in new_food:
+                    new_food = new_food - {new_pac}
+                    new_score += 10
+                    if len(new_food) == 0:
+                        new_score += 500
+                if new_pac in new_capsules:
+                    new_capsules = new_capsules - {new_pac}
+                    timers_list = [SCARED_TIME for _ in ghosts_list]
+
             return GameState(
                 walls=self.walls,
                 width=self.width,
                 height=self.height,
                 pacman=new_pac,
-                ghosts=self.ghosts,
+                ghosts=tuple(ghosts_list),
+                ghost_spawns=self.ghost_spawns,
+                scared_timers=tuple(timers_list),
                 food=new_food,
+                capsules=new_capsules,
                 score=new_score,
                 steps=self.steps + 1,
                 caught=caught,
@@ -187,16 +223,32 @@ class GameState:
             gx, gy = self.ghosts[g_idx]
             new_g = (gx + dx, gy + dy)
             ghosts_list = list(self.ghosts)
+            timers_list = list(self.scared_timers)
+            was_scared = timers_list[g_idx] > 0
             ghosts_list[g_idx] = new_g
-            caught = (new_g == self.pacman)
-            new_score = self.score - 500 if caught else self.score
+            timers_list[g_idx] = max(0, timers_list[g_idx] - 1)
+
+            caught = False
+            new_score = self.score
+            if new_g == self.pacman:
+                if was_scared:
+                    new_score += 200
+                    ghosts_list[g_idx] = self.ghost_spawns[g_idx]
+                    timers_list[g_idx] = 0
+                else:
+                    caught = True
+                    new_score -= 500
+
             return GameState(
                 walls=self.walls,
                 width=self.width,
                 height=self.height,
                 pacman=self.pacman,
                 ghosts=tuple(ghosts_list),
+                ghost_spawns=self.ghost_spawns,
+                scared_timers=tuple(timers_list),
                 food=self.food,
+                capsules=self.capsules,
                 score=new_score,
                 steps=self.steps,
                 caught=caught,
@@ -208,8 +260,10 @@ class GameState:
             grid[y][x] = "#"
         for x, y in self.food:
             grid[y][x] = "."
-        for x, y in self.ghosts:
-            grid[y][x] = "G"
+        for x, y in self.capsules:
+            grid[y][x] = "o"
+        for idx, (x, y) in enumerate(self.ghosts):
+            grid[y][x] = "g" if self.scared_timers[idx] > 0 else "G"
         px, py = self.pacman
         grid[py][px] = "X" if self.caught else "P"
         return "\n".join("".join(row) for row in grid)
@@ -221,6 +275,7 @@ def load_maze(name: str) -> GameState:
     width = len(layout[0])
     walls = set()
     food = set()
+    capsules = set()
     pacman = (1, 1)
     ghosts = []
     for y, row in enumerate(layout):
@@ -229,17 +284,23 @@ def load_maze(name: str) -> GameState:
                 walls.add((x, y))
             elif ch == ".":
                 food.add((x, y))
+            elif ch == "o":
+                capsules.add((x, y))
             elif ch == "P":
                 pacman = (x, y)
             elif ch == "G":
                 ghosts.append((x, y))
+    ghost_tuple = tuple(ghosts)
     return GameState(
         walls=frozenset(walls),
         width=width,
         height=height,
         pacman=pacman,
-        ghosts=tuple(ghosts),
+        ghosts=ghost_tuple,
+        ghost_spawns=ghost_tuple,
+        scared_timers=tuple(0 for _ in ghost_tuple),
         food=frozenset(food),
+        capsules=frozenset(capsules),
         score=0,
         steps=0,
         caught=False,
@@ -256,9 +317,9 @@ def manhattan(a: Tuple[int, int], b: Tuple[int, int]) -> int:
 def evaluate_state_breakdown(state: GameState) -> Dict[str, float]:
     """Return every additive term of Eval(s) so students can inspect how moves are scored."""
     if state.is_win():
-        return {"score": float(state.score), "terminal": 1000.0, "food_bonus": 0.0, "food_left_pen": 0.0, "ghost_pen": 0.0, "total": float(state.score) + 1000.0}
+        return {"score": float(state.score), "terminal": 1000.0, "food_bonus": 0.0, "food_left_pen": 0.0, "capsule_pen": 0.0, "ghost_pen": 0.0, "total": float(state.score) + 1000.0}
     if state.is_lose():
-        return {"score": float(state.score), "terminal": -1000.0, "food_bonus": 0.0, "food_left_pen": 0.0, "ghost_pen": 0.0, "total": float(state.score) - 1000.0}
+        return {"score": float(state.score), "terminal": -1000.0, "food_bonus": 0.0, "food_left_pen": 0.0, "capsule_pen": 0.0, "ghost_pen": 0.0, "total": float(state.score) - 1000.0}
 
     px, py = state.pacman
     food_bonus = 0.0
@@ -268,22 +329,30 @@ def evaluate_state_breakdown(state: GameState) -> Dict[str, float]:
         food_bonus = 10.0 / (min_food + 1.0)
         food_left_pen = -4.0 * len(state.food)
 
-    ghost_pen = 0.0
-    for gx, gy in state.ghosts:
-        d = abs(px - gx) + abs(py - gy)
-        if d <= 1:
-            ghost_pen -= 250.0
-        elif d == 2:
-            ghost_pen -= 30.0
-        else:
-            ghost_pen -= 2.0 / (d + 1.0)
+    capsule_pen = -20.0 * len(state.capsules)
 
-    total = float(state.score) + food_bonus + food_left_pen + ghost_pen
+    ghost_pen = 0.0
+    for idx, (gx, gy) in enumerate(state.ghosts):
+        d = abs(px - gx) + abs(py - gy)
+        timer = state.scared_timers[idx]
+        if timer > 0:
+            if d <= timer:
+                ghost_pen += 25.0 / (d + 1.0)
+        else:
+            if d <= 1:
+                ghost_pen -= 250.0
+            elif d == 2:
+                ghost_pen -= 30.0
+            else:
+                ghost_pen -= 2.0 / (d + 1.0)
+
+    total = float(state.score) + food_bonus + food_left_pen + capsule_pen + ghost_pen
     return {
         "score": float(state.score),
         "terminal": 0.0,
         "food_bonus": round(food_bonus, 2),
         "food_left_pen": round(food_left_pen, 2),
+        "capsule_pen": round(capsule_pen, 2),
         "ghost_pen": round(ghost_pen, 2),
         "total": round(total, 2),
     }
@@ -304,14 +373,23 @@ def evaluate_state(state: GameState) -> float:
         val += 10.0 / (min_food + 1.0)
         val -= 4.0 * len(state.food)
 
-    for gx, gy in state.ghosts:
+    if state.capsules:
+        val -= 20.0 * len(state.capsules)
+
+    timers = state.scared_timers
+    for idx, (gx, gy) in enumerate(state.ghosts):
         d = abs(px - gx) + abs(py - gy)
-        if d <= 1:
-            val -= 250.0
-        elif d == 2:
-            val -= 30.0
+        timer = timers[idx]
+        if timer > 0:
+            if d <= timer:
+                val += 25.0 / (d + 1.0)
         else:
-            val -= 2.0 / (d + 1.0)
+            if d <= 1:
+                val -= 250.0
+            elif d == 2:
+                val -= 30.0
+            else:
+                val -= 2.0 / (d + 1.0)
 
     return val
 
@@ -533,13 +611,15 @@ def ghost_action(state: GameState, ghost_agent_index: int, policy: str, rng: ran
     legal = state.legal_actions(ghost_agent_index)
     if policy == "random":
         return rng.choice(legal)
-    best_dist = math.inf
+    g_idx = ghost_agent_index - 1
+    is_scared = state.scared_timers[g_idx] > 0
+    best_dist = -math.inf if is_scared else math.inf
     best_moves = []
     for act in legal:
         dx, dy = ACTIONS[act]
-        gx, gy = state.ghosts[ghost_agent_index - 1]
+        gx, gy = state.ghosts[g_idx]
         d = manhattan((gx + dx, gy + dy), state.pacman)
-        if d < best_dist:
+        if (is_scared and d > best_dist) or ((not is_scared) and d < best_dist):
             best_dist = d
             best_moves = [act]
         elif d == best_dist:
@@ -559,7 +639,7 @@ def run_role1_side_by_side(maze_name: str = "smallClassic", depth: int = 3, ghos
     print("\n" + "=" * 74)
     print(f" ROLE 1 LAB: SIDE-BY-SIDE COMPARISON & PEAS ({maze_name}, depth={depth}, ghosts={ghost_policy})")
     print("=" * 74)
-    print(" PEAS Rules: +10 eat food | +500 clear maze | -1 per step | -500 caught")
+    print(" PEAS Rules: +10 eat food | +200 eat scared ghost | +500 clear | -1 step | -500 caught")
     print("-" * 74)
 
     mm = MinimaxAgent(depth=depth)
@@ -630,7 +710,7 @@ def run_role2_minimax_inspector(maze_name: str = "miniClassic", depth: int = 2, 
     print("\n" + "=" * 74)
     print(f" ROLE 2 LAB: STANDARD MINIMAX & Eval(s) INSPECTOR ({maze_name}, depth={depth})")
     print("=" * 74)
-    print(" Eval(s) = Score + 10/(d_food+1) - 4*|Food| - GhostPenalty(d_ghost)")
+    print(" Eval(s) = Score + 10/(d_food+1) - 4*|Food| - 20*|Capsules| + GhostTerm(active/scared)")
     print("-" * 74)
 
     for step in range(1, steps_limit + 1):
@@ -650,7 +730,7 @@ def run_role2_minimax_inspector(maze_name: str = "miniClassic", depth: int = 2, 
             marker = " <-- CHOSEN" if act == best_act else ""
             print(
                 f"    {act:<5s} | 1-step Eval={bd['total']:7.2f} "
-                f"(score={bd['score']:.0f}, food={bd['food_bonus']:+.2f}, left={bd['food_left_pen']:.0f}, ghost={bd['ghost_pen']:+.1f}) "
+                f"(score={bd['score']:.0f}, food={bd['food_bonus']:+.2f}, left={bd['food_left_pen']:.0f}, cap={bd['capsule_pen']:.0f}, ghost={bd['ghost_pen']:+.1f}) "
                 f"| Minimax(d={depth})={mm_v:7.2f}{marker}"
             )
         state = state.generate_successor(0, best_act)
@@ -719,7 +799,7 @@ DEFENSE_QA: List[Tuple[str, str, str]] = [
     ("Role 1 - Problem", "Why do simple reactive rules fail in Pac-Man?",
      "Reacting only to adjacent tiles leads Pac-Man into dead ends where ghosts trap it; multi-step lookahead prevents traps."),
     ("Role 1 - PEAS", "List the 4 PEAS components for our Pac-Man agent.",
-     "P: +10 dot, +500 win, -1 step, -500 caught; E: 2D maze grid & ghosts; A: North/South/East/West; S: full grid coordinates, food, ghost positions, score."),
+     "P: +10 dot, +200 scared ghost, +500 win, -1 step, -500 caught by active ghost; E: 2D grid, walls, dots, power capsules, ghosts; A: North/South/East/West/Stop; S: coordinates, ghost scared timers, food/capsules, score."),
     ("Role 1 - Environment", "How is the Pac-Man environment classified (Chapter 2)?",
      "Fully observable, discrete, sequential, multi-agent competitive; deterministic with fixed chasing ghosts, stochastic with random ghosts."),
     ("Role 1 - Fairness", "Why is our comparison between Minimax and Alpha-Beta strictly fair?",
@@ -745,13 +825,13 @@ DEFENSE_QA: List[Tuple[str, str, str]] = [
     ("Role 3 - Multi-Agent", "How does a multi-agent Pac-Man tree differ from Chess?",
      "Each ply runs 1 MAX layer (Pac-Man) followed sequentially by k MIN layers (Ghost 1..k); depth decrements only after the last ghost moves."),
     ("Results - RQ1", "How many nodes did Ordered Alpha-Beta cut on smallClassic at depth 4?",
-     "92.5% reduction: from 110,861 nodes (300.1 ms, missing 100 ms cap) down to 8,300 nodes (44.8 ms, 6.7x faster)."),
+     "97.6% reduction: from 508,639 nodes (1,588.7 ms, failing 100 ms cap by ~16x) down to 11,991 nodes (81.1 ms, 19.6x faster, fitting inside 100 ms)."),
     ("Results - RQ2", "How much deeper did Alpha-Beta search under the 100 ms per-move limit?",
-     "Roughly +1.1 full plies deeper on both smallClassic (4.60 vs 3.51) and mediumClassic (4.25 vs 3.14)."),
-    ("Results - Discussion", "Why didn't searching 1.1 plies deeper always raise the score on mediumClassic?",
-     "Two reasons: paranoid worst-case assumptions cause overly cautious retreat against non-optimal scatter ghosts, and Manhattan distance ignores walls (heuristic ceiling)."),
+     "Roughly +1.25 to +1.35 full plies deeper: smallClassic 4.30 vs. 2.95 plies (+1.35) and mediumClassic 4.17 vs. 2.92 plies (+1.25, raising score from +239.4 to +321.2)."),
+    ("Results - Discussion", "Why didn't searching deeper in 100 ms raise score on every single maze?",
+     "Two reasons: on tight mazes like smallClassic, paranoid worst-case assumptions (Sturtevant, 2008) cause cautious retreat against scatter ghosts (-1/step), and Manhattan distance ignores walls (heuristic ceiling)."),
     ("Results - RQ3", "How did both systems perform against random ghosts vs. chasing ghosts, and what algorithm fits random ghosts better?",
-     "80% win rate against random ghosts vs. 10% against coordinated chasing ghosts; Expectimax (chance nodes) fits purely random ghosts better than worst-case Minimax."),
+     "60%-80% win rates (+723 to +815 avg score) against random ghosts vs. 0%-20% (-406 to -57) against coordinated chasing ghosts, while Alpha-Beta cut ~78%-79% nodes/move at depth 2; Expectimax fits purely random ghosts better."),
     ("Ethics & Safety", "What safety issue arises if worst-case Minimax is deployed in physical autonomous vehicles?",
      "Treating nearby drivers or pedestrians as optimal adversaries causes overly defensive freezing or sudden braking; however, tree search stays transparently auditable."),
     ("Recommendation", "What is our final practical recommendation?",
@@ -984,7 +1064,7 @@ def run_full_benchmark() -> None:
     mm4 = MinimaxAgent(depth=4)
     t0 = time.perf_counter()
     try:
-        _, _, n_mm4 = mm4.get_action(st_sc, deadline=t0 + 5.0)
+        _, _, n_mm4 = mm4.get_action(st_sc, deadline=t0 + 10.0)
         ms_mm4 = (time.perf_counter() - t0) * 1000.0
         mm4_timed_out = False
     except SearchTimeout:

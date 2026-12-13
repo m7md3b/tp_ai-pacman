@@ -1,6 +1,6 @@
 maze,depth,minimax_avg_nodes,ab_default_avg_nodes,ab_ordered_avg_nodes,ab_default_reduction_pct,ab_ordered_reduction_pct,minimax_avg_ms,ab_default_avg_ms,ab_ordered_avg_ms,ab_default_speedup,ab_ordered_speedup,identical_decisions
-miniClassic,2,41.6,32.6,21.4,21.63,48.56,0.119,0.087,0.106,1.37,1.12,True
-miniClassic,3,227.0,162.4,66.4,28.46,70.75,0.53,0.399,0.31,1.33,1.71,True
-miniClassic,4,1143.0,635.2,194.2,44.43,83.01,2.552,1.609,0.891,1.59,2.86,True
-smallClassic,2,448.6,294.6,137.6,34.33,69.33,1.228,0.88,0.755,1.4,1.63,True
-smallClassic,3,7770.2,3672.8,1017.0,52.73,86.91,23.507,10.857,5.684,2.17,4.14,True
+miniClassic,2,89.4,48.0,36.8,46.31,58.84,0.252,0.161,0.209,1.57,1.21,True
+miniClassic,3,692.0,216.0,125.4,68.79,81.88,1.906,0.739,0.747,2.58,2.55,True
+miniClassic,4,5142.2,832.8,419.6,83.8,91.84,14.077,2.793,2.453,5.04,5.74,True
+smallClassic,2,1004.8,343.0,157.8,65.86,84.3,3.317,1.207,1.079,2.75,3.07,True
+smallClassic,3,26119.2,4173.8,1191.0,84.02,95.44,92.069,14.537,7.569,6.33,12.16,True

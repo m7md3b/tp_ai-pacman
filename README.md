@@ -5,7 +5,7 @@ A lightweight, cross-platform (Windows & Linux) Python simulator built for a **U
 - **System A:** Standard Multi-Agent Minimax
 - **System B:** Multi-Agent Minimax with Alpha-Beta Pruning (Default & 1-Step Move Ordering)
 
-Modeled on the **UC Berkeley CS188 Pac-Man AI Projects** multi-agent benchmark formulation (DeNero & Klein, 2010) and standard adversarial search theory (Russell & Norvig, 2020; Knuth & Moore, 1975), with `+10` pellet, `+500` maze clear, `-1` per step, and `-500` ghost capture rules, written as a clean-room simulator with **zero external dependencies**.
+Modeled on the **UC Berkeley CS188 Pac-Man AI Projects** multi-agent benchmark formulation (DeNero & Klein, 2010) and standard adversarial search theory (Russell & Norvig, 2020; Knuth & Moore, 1975), with `+10` pellet, `+200` scared ghost capture, `+500` maze clear, `-1` per step, `-500` active ghost capture, legal `{North, South, East, West, Stop}` Pac-Man moves, power capsules (`o`), and per-ghost scared timers (`SCARED_TIME = 12`), written as a clean-room simulator with **zero external dependencies**.
 
 ---
 
@@ -43,9 +43,9 @@ Every team member can launch `pacman_sim.py` and step through every part of the 
 
 ## Summary of Empirical Benchmark Findings
 
-1. **Node Reduction (RQ1):** On `smallClassic` (2 ghosts) at depth 4, Ordered Alpha-Beta cuts expanded nodes by **92.5%** (`110,861` down to `8,300`) and runs **6.7x faster** (`300.1 ms` down to `44.8 ms`) while returning **100% identical root minimax decisions**.
-2. **100 ms Per-Move Cap (RQ2):** Under iterative deepening with a 100 ms limit, Alpha-Beta consistently completes **~1.1 full plies deeper** than Standard Minimax (`4.60` vs. `3.51` plies on `smallClassic`; `4.25` vs. `3.14` on `mediumClassic`).
-3. **Ghost Policies (RQ3):** Depth-2 agents win **80%** of matches against random wandering ghosts vs. **10%** against coordinated chasing ghosts, with Alpha-Beta cutting ~70% of nodes per move.
+1. **Node Reduction (RQ1):** On `smallClassic` (2 ghosts) at depth 4, Ordered Alpha-Beta cuts expanded nodes by **97.6%** (`508,639` down to `11,991`) and runs **19.6x faster** (`1,588.7 ms` down to `81.1 ms`, the only setup fitting inside a `100 ms` real-time budget) while returning **100% identical root minimax decisions**.
+2. **100 ms Per-Move Cap (RQ2):** Under iterative deepening with a 100 ms limit, Ordered Alpha-Beta completes **+1.25 to +1.35 full plies deeper** than Standard Minimax (`4.30` vs. `2.95` plies on `smallClassic`; `4.17` vs. `2.92` plies on `mediumClassic`, lifting `mediumClassic` score from `+239.4` to `+321.2`).
+3. **Ghost Policies (RQ3):** Against random wandering ghosts, agents achieve **60%-80%** win rates (`+723.2` to `+815.4` average scores) vs. **0%-20%** (`-405.8` to `-57.3`) against coordinated chasing ghosts, with depth-2 Ordered Alpha-Beta cutting **78.4%-78.8%** of expanded nodes per move.
 
 ---
 

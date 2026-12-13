@@ -60,7 +60,9 @@ def state_to_dict(state: sim.GameState) -> Dict[str, Any]:
         "walls": sorted([list(w) for w in state.walls]),
         "pacman": list(state.pacman),
         "ghosts": [list(g) for g in state.ghosts],
+        "scared_timers": list(state.scared_timers),
         "food": sorted([list(f) for f in state.food]),
+        "capsules": sorted([list(c) for c in state.capsules]),
         "score": state.score,
         "steps": state.steps,
         "caught": state.caught,
@@ -107,9 +109,9 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         ghost_policy = "chasing"
     seed = int(params.get("seed", 42))
     max_steps = max(1, min(int(params.get("max_steps", 80)), 150))
-    if maze_name == "smallClassic" and agent_kind == "minimax" and depth >= 4 and max_steps > 15:
-        max_steps = 15
-        warning = "Capped unpruned Minimax depth 4 on smallClassic at 15 steps (~300 ms/move) to keep UI responsive."
+    if maze_name == "smallClassic" and agent_kind == "minimax" and depth >= 4 and max_steps > 8:
+        max_steps = 8
+        warning = "Capped unpruned Minimax depth 4 on smallClassic at 8 steps (~1.5 s/move with Stop action) to keep UI responsive."
 
     rng = random.Random(seed)
     state = sim.load_maze(maze_name)
@@ -144,6 +146,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     while not state.is_terminal() and moves_made < max_steps:
         prev_score = state.score
         prev_food = len(state.food)
+        prev_caps = len(state.capsules)
 
         t0 = time.perf_counter()
         action, root_val, nodes = agent.get_action(state)
@@ -157,6 +160,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
 
         state = state.generate_successor(0, action)
         ate_dot = len(state.food) < prev_food
+        ate_cap = len(state.capsules) < prev_caps
         if not state.is_terminal():
             for g in range(1, state.num_agents()):
                 state = state.generate_successor(g, sim.ghost_action(state, g, ghost_policy, rng))
@@ -167,9 +171,15 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         if state.is_win():
             ev = "WIN! Maze cleared (+500 bonus)"
         elif state.is_lose():
-            ev = "CAUGHT by ghost (-500 penalty)"
+            ev = "CAUGHT by active ghost (-500 penalty)"
+        elif delta >= 190:
+            ev = f"Ate scared ghost (+200){' + dot' if ate_dot else ''}"
+        elif ate_cap:
+            ev = f"Ate power capsule! Ghosts scared ({sim.SCARED_TIME} turns)"
         elif ate_dot:
             ev = "Ate food dot (+10, -1 step)"
+        elif action == "Stop":
+            ev = "Held position: Stop (-1 step)"
         else:
             ev = "Moved (-1 step)"
 
@@ -225,9 +235,9 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     if maze_name == "mediumClassic" and depth > 3:
         depth = 3
         warning = "Clamped Parallel Simulation on mediumClassic to depth 3 so System A (unpruned Minimax) stays responsive and all 3 runs remain comparable."
-    elif maze_name == "smallClassic" and depth >= 4 and max_steps > 15:
-        max_steps = 15
-        warning = "Capped Parallel Simulation at 15 steps on smallClassic depth 4 (~300 ms/move for unpruned Minimax) so all 3 runs share an identical step cap."
+    elif maze_name == "smallClassic" and depth >= 4 and max_steps > 8:
+        max_steps = 8
+        warning = "Capped Parallel Simulation at 8 steps on smallClassic depth 4 (~1.5 s/move for unpruned Minimax with Stop) so all 3 runs share an identical step cap."
 
     shared_cfg = {
         "maze": maze_name,
@@ -348,8 +358,10 @@ def api_compare(params: Dict[str, Any]) -> Dict[str, Any]:
 
         prev_score = state.score
         prev_food = len(state.food)
+        prev_caps = len(state.capsules)
         state = state.generate_successor(0, a_ao)
         ate_dot = len(state.food) < prev_food
+        ate_cap = len(state.capsules) < prev_caps
         if not state.is_terminal():
             for g in range(1, state.num_agents()):
                 state = state.generate_successor(g, sim.ghost_action(state, g, ghost_policy, rng))
@@ -359,9 +371,15 @@ def api_compare(params: Dict[str, Any]) -> Dict[str, Any]:
         if state.is_win():
             peas_ev = "+500 Maze Cleared!"
         elif state.is_lose():
-            peas_ev = "-500 Ghost Capture"
+            peas_ev = "-500 Active Ghost Capture"
+        elif delta >= 190:
+            peas_ev = "+200 Ate Scared Ghost"
+        elif ate_cap:
+            peas_ev = f"Power Capsule (Scared {sim.SCARED_TIME})"
         elif ate_dot:
             peas_ev = "+10 Pellet, -1 Step (+9)"
+        elif a_ao == "Stop":
+            peas_ev = "Stop (-1 Step Cost)"
         else:
             peas_ev = "-1 Step Cost"
 
@@ -1368,9 +1386,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       <div>
         <div class="stat-strip">
-          <div class="stat-cell" title="Episode end state: WIN (all food eaten, +500), CAUGHT (ghost collision, -500), or CAP (Max Steps limit reached while alive with pellets left)."><div class="k">Outcome (?)</div><div class="v" id="pk-out">-</div></div>
-          <div class="stat-cell" title="Cumulative PEAS game score: starts at 0; -1 per step, +10 per pellet eaten, +500 on WIN, -500 on CAUGHT."><div class="k">Score (?)</div><div class="v" id="pk-score">0</div></div>
-          <div class="stat-cell" title="Chosen legal Pac-Man action (North/South/East/West) and backed-up minimax root utility Val = V*(s) at depth d."><div class="k">Move (Val) (?)</div><div class="v" id="pk-move">-</div></div>
+          <div class="stat-cell" title="Episode end state: WIN (all food eaten, +500), CAUGHT (active ghost collision, -500), or CAP (Max Steps limit reached while alive with pellets left)."><div class="k">Outcome (?)</div><div class="v" id="pk-out">-</div></div>
+          <div class="stat-cell" title="Cumulative PEAS game score: starts at 0; -1 per step, +10 per pellet, +200 per scared ghost eaten, +500 on WIN, -500 on CAUGHT by active ghost."><div class="k">Score (?)</div><div class="v" id="pk-score">0</div></div>
+          <div class="stat-cell" title="Chosen legal Pac-Man action (North/South/East/West/Stop) and backed-up minimax root utility Val = V*(s) at depth d."><div class="k">Move (Val) (?)</div><div class="v" id="pk-move">-</div></div>
           <div class="stat-cell" title="Game-tree nodes expanded: recursive _value() visits for this single move / cumulative total across the whole run."><div class="k">Nodes (Step/Tot) (?)</div><div class="v" id="pk-nodes">0</div></div>
           <div class="stat-cell" title="Early Alpha-Beta branch terminations (v >= beta at MAX or v <= alpha at MIN) for this move / cumulative total. Standard Minimax is always 0/0."><div class="k">Cutoffs (?)</div><div class="v" id="pk-cuts">0</div></div>
           <div class="stat-cell" title="Mean Python wall-clock decision latency per Pac-Man move: total_ms / steps using time.perf_counter()."><div class="k">Avg ms/Move (?)</div><div class="v" id="pk-ms">0</div></div>
@@ -1413,17 +1431,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <tr>
               <td><strong>Outcome</strong><br><span class="tag ok">WIN</span> <span class="tag bad">CAUGHT</span> <span class="tag warn">CAP</span></td>
               <td>Final termination status of the full episode. <strong>CAP</strong> means the simulation reached the configured <code>Max Steps</code> limit while Pac-Man was still alive with food remaining (prevents infinite cautious loops; not an error).</td>
-              <td><code>WIN</code> if <code>!caught &amp;&amp; |Food| == 0</code>; <code>CAUGHT</code> if <code>pacman_pos in ghost_positions</code>; otherwise <code>CAP</code> when <code>steps == max_steps</code>.</td>
+              <td><code>WIN</code> if <code>!caught &amp;&amp; |Food| == 0</code>; <code>CAUGHT</code> if <code>pacman_pos</code> collides with an active ghost (<code>scared_timer == 0</code>); otherwise <code>CAP</code> when <code>steps == max_steps</code>.</td>
             </tr>
             <tr>
               <td><strong>Score</strong></td>
-              <td>Live cumulative PEAS game score at the displayed frame. Rewards clearing dots quickly and penalizes time wasting or getting caught.</td>
-              <td><code>Score(t) = 10 * dots_eaten - steps + (500 if WIN) - (500 if CAUGHT)</code>. Eating one dot nets <code>+9</code> (<code>+10 - 1</code>).</td>
+              <td>Live cumulative PEAS game score at the displayed frame. Rewards clearing dots and eating scared ghosts while penalizing time steps or active ghost capture.</td>
+              <td><code>Score(t) = 10*dots + 200*scared_ghosts_eaten - steps + 500*I(WIN) - 500*I(CAUGHT)</code>. Eating a dot nets <code>+9</code>.</td>
             </tr>
             <tr>
               <td><strong>Move (Val)</strong></td>
-              <td>Pac-Man's chosen legal move (<code>North</code>, <code>South</code>, <code>East</code>, <code>West</code>) and the backed-up minimax root utility <code>Val</code> predicted <code>d</code> plies ahead. Note: <code>Val</code> is a heuristic lookahead utility, not raw board Score.</td>
-              <td><code>Val = V*(s, d)</code> backed up from depth-<code>d</code> leaf heuristic <code>Eval(s) = Score + 10/(d_food+1) - 4*|Food| - GhostPenalty(d_ghost)</code> via alternating MAX (<code>max</code>) and ghost MIN (<code>min</code>).</td>
+              <td>Pac-Man's chosen legal move (<code>North</code>, <code>South</code>, <code>East</code>, <code>West</code>, or <code>Stop</code>) and the backed-up minimax root utility <code>Val</code> predicted <code>d</code> plies ahead. Note: <code>Val</code> is a heuristic lookahead utility, not raw board Score.</td>
+              <td><code>Val = V*(s, d)</code> backed up from depth-<code>d</code> leaf heuristic <code>Eval(s) = Score + 10/(d_food+1) - 4*|Food| - 20*|Capsules| + GhostTerm</code> via alternating MAX (<code>max</code>) and ghost MIN (<code>min</code>).</td>
             </tr>
             <tr>
               <td><strong>Nodes (Step/Tot)</strong></td>
@@ -1708,7 +1726,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="section-body canvas-box">
           <canvas class="maze" id="canvas-exp" width="400" height="280"></canvas>
           <input type="range" class="scrubber" id="exp-scrubber" min="0" max="0" value="0">
-          <div class="mono-line" id="exp-summary-line">Eval(s) = Score + 10/(d_food+1) - 4*|Food| - GhostPenalty(d_ghost)</div>
+          <div class="mono-line" id="exp-summary-line">Eval(s) = Score + 10/(d_food+1) - 4*|Food| - 20*|Capsules| + GhostTerm(active/scared)</div>
         </div>
       </div>
       <div class="section-box">
@@ -1875,20 +1893,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="section-body">
           <p style="margin-top:0;">Modeled as a discrete, fully observable, turn-taking adversarial multi-agent environment following Russell &amp; Norvig (2020, Ch. 2 &amp; Ch. 5) and the UC Berkeley CS188 Pac-Man benchmark (DeNero &amp; Klein, 2010):</p>
           <table style="margin-bottom:10px;">
-            <thead><tr><th>Maze Layout</th><th>Grid Size</th><th>Ghosts (k)</th><th>Food Dots</th></tr></thead>
+            <thead><tr><th>Maze Layout</th><th>Grid Size</th><th>Ghosts (k)</th><th>Food Dots</th><th>Power Capsules</th></tr></thead>
             <tbody>
-              <tr><td><code>miniClassic</code></td><td>7 x 7</td><td>1</td><td>19</td></tr>
-              <tr><td><code>smallClassic</code></td><td>11 x 7</td><td>2</td><td>36</td></tr>
-              <tr><td><code>mediumClassic</code></td><td>15 x 9</td><td>2</td><td>72</td></tr>
+              <tr><td><code>miniClassic</code></td><td>7 x 7</td><td>1</td><td>17</td><td>1</td></tr>
+              <tr><td><code>smallClassic</code></td><td>11 x 7</td><td>2</td><td>34</td><td>2</td></tr>
+              <tr><td><code>mediumClassic</code></td><td>15 x 9</td><td>2</td><td>70</td><td>2</td></tr>
             </tbody>
           </table>
           <ul class="rule-list">
-            <li><strong>Sensors (Fully Observable):</strong> Exact coordinates of Pac-Man (<code>agent 0</code>) and all ghosts (<code>agents 1..k</code>), impassable walls (<code>%</code>), all remaining food dots (<code>.</code>), and live score.</li>
-            <li><strong>Actuators (Legal Actions):</strong> Four cardinal moves <code>{North, South, East, West}</code> into non-wall adjacent tiles, evaluated in canonical order <code>North, South, East, West</code>.</li>
+            <li><strong>Sensors (Fully Observable):</strong> Exact coordinates of Pac-Man (<code>agent 0</code>), positions and <strong>scared timers</strong> of all ghosts (<code>agents 1..k</code>), impassable walls (<code>%</code>), remaining food dots (<code>.</code>), power capsules (<code>o</code>), and live score.</li>
+            <li><strong>Actuators (Legal Actions):</strong> Pac-Man chooses from <code>{North, South, East, West, Stop}</code> into open neighboring tiles (evaluated in canonical order <code>North, South, East, West, Stop</code>). Ghosts move among <code>{North, South, East, West}</code> (CS188 rule).</li>
             <li><strong>Multi-Agent Ply Turn Order:</strong> One full ply equals one Pac-Man move (MAX) followed sequentially by <code>Ghost 1</code>, <code>Ghost 2</code>, ..., <code>Ghost k</code> (MIN). Search depth <code>d</code> decrements by <code>1</code> only after the last ghost moves.</li>
+            <li><strong>Power Capsules &amp; Scared Timers:</strong> Eating a power capsule (<code>o</code>) turns all ghosts scared (blue on board) for <code>12</code> turns. Scared timers tick down by <code>1</code> each time that ghost moves. Colliding with a scared ghost awards <code>+200</code> and sends that ghost back to its spawn tile with timer <code>0</code>.</li>
             <li><strong>Ghost Opponent Policies (RQ3):</strong>
               <ul>
-                <li><code>chasing</code>: <code>70%</code> probability of picking a legal move minimizing Manhattan distance to Pac-Man (uniform tie-break); <code>30%</code> uniform random scatter.</li>
+                <li><code>chasing</code>: <code>70%</code> probability of picking a move minimizing Manhattan distance to Pac-Man when active (or maximizing distance to flee when scared); <code>30%</code> uniform random scatter.</li>
                 <li><code>random</code>: Uniformly random legal move among all non-wall neighbors.</li>
               </ul>
             </li>
@@ -1902,10 +1921,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <table style="margin-bottom:10px;">
             <thead><tr><th>Game Event</th><th>Score Delta</th><th>Rule / Precedence</th></tr></thead>
             <tbody>
-              <tr><td>Each Pac-Man move</td><td><code>-1</code></td><td>Applied on every Pac-Man step (discourages stalling).</td></tr>
-              <tr><td>Eat a food dot</td><td><code>+10</code></td><td>Net <code>+9</code> per eating step (<code>+10 - 1</code>).</td></tr>
+              <tr><td>Each Pac-Man step (incl. <code>Stop</code>)</td><td><code>-1</code></td><td>Applied on every Pac-Man turn (discourages stalling).</td></tr>
+              <tr><td>Eat a food dot (<code>.</code>)</td><td><code>+10</code></td><td>Net <code>+9</code> per eating step (<code>+10 - 1</code>).</td></tr>
+              <tr><td>Eat a power capsule (<code>o</code>)</td><td><code>0</code></td><td>Sets all ghosts' <code>scared_timers = 12</code> (blue edible phase).</td></tr>
+              <tr><td>Eat a scared ghost (<code>timer &gt; 0</code>)</td><td><code>+200</code></td><td>Ghost respawns at its start tile with <code>scared_timer = 0</code>.</td></tr>
               <tr><td>Clear final food dot (<span class="tag ok">WIN</span>)</td><td><code>+500</code></td><td>Game terminates immediately as <code>WIN</code>.</td></tr>
-              <tr><td>Ghost collision (<span class="tag bad">CAUGHT</span>)</td><td><code>-500</code></td><td>Collision takes precedence over eating food; terminates immediately.</td></tr>
+              <tr><td>Active ghost collision (<span class="tag bad">CAUGHT</span>)</td><td><code>-500</code></td><td>Active ghost (<code>timer == 0</code>) takes precedence over food; ends game.</td></tr>
               <tr><td>Reach step limit (<span class="tag warn">CAP</span>)</td><td><code>0</code></td><td>Stops at <code>Max Steps</code> while alive with dots left (prevents infinite loops).</td></tr>
             </tbody>
           </table>
@@ -1914,14 +1935,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="formula-box">
             Terminal WIN:  Eval(s) = Score + 1000<br>
             Terminal LOSS: Eval(s) = Score - 1000<br>
-            Depth Cutoff:  Eval(s) = Score + 10 / (d_food + 1) - 4 * |Food| - GhostPenalty(d_ghost)
+            Depth Cutoff:  Eval(s) = Score + 10 / (d_food + 1) - 4 * |Food| - 20 * |Capsules| + GhostTerm
           </div>
           <table>
-            <thead><tr><th>Nearest Ghost Manhattan Distance (d)</th><th>Ghost Penalty Term</th><th>Tactical Effect</th></tr></thead>
+            <thead><tr><th>Ghost State &amp; Manhattan Distance (d)</th><th>GhostTerm Contribution</th><th>Tactical Effect</th></tr></thead>
             <tbody>
-              <tr><td><code>d &lt;= 1</code> (adjacent / collision)</td><td><code>-250.0</code> per ghost</td><td>Strong evasion of imminent capture</td></tr>
-              <tr><td><code>d == 2</code> (2 tiles away)</td><td><code>-30.0</code> per ghost</td><td>Tactical danger buffer (shaded amber on grid)</td></tr>
-              <tr><td><code>d &gt;= 3</code> (safe distance)</td><td><code>-2.0 / (d + 1)</code> per ghost</td><td>Mild spatial separation pressure</td></tr>
+              <tr><td>Active (<code>timer == 0</code>), <code>d &lt;= 1</code></td><td><code>-250.0</code> per ghost</td><td>Strong evasion of imminent capture</td></tr>
+              <tr><td>Active (<code>timer == 0</code>), <code>d == 2</code></td><td><code>-30.0</code> per ghost</td><td>Tactical danger buffer (shaded amber on grid)</td></tr>
+              <tr><td>Active (<code>timer == 0</code>), <code>d &gt;= 3</code></td><td><code>-2.0 / (d + 1)</code> per ghost</td><td>Mild spatial separation pressure</td></tr>
+              <tr><td>Scared (<code>timer &gt; 0</code>), <code>d &lt;= timer</code></td><td><code>+25.0 / (d + 1)</code> per ghost</td><td>Rewards hunting reachable scared ghosts (+200 target)</td></tr>
             </tbody>
           </table>
         </div>
@@ -1945,13 +1967,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <tr>
                 <td><strong>Outcome</strong><br><span class="tag ok">WIN</span> <span class="tag bad">CAUGHT</span> <span class="tag warn">CAP</span></td>
                 <td>Episode termination condition after the game loop stops.</td>
-                <td><code>WIN</code>: <code>!caught &amp;&amp; len(food)==0</code>.<br><code>CAUGHT</code>: <code>pacman in ghosts</code>.<br><code>CAP</code>: loop reached <code>moves_made == max_steps</code> while alive.</td>
+                <td><code>WIN</code>: <code>!caught &amp;&amp; len(food)==0</code>.<br><code>CAUGHT</code>: <code>pacman in active ghosts</code>.<br><code>CAP</code>: loop reached <code>moves_made == max_steps</code> while alive.</td>
                 <td><code>CAP</code> is <strong>not a bug</strong>: under shallow minimax lookahead against chasing ghosts, Pac-Man often avoids risky corridors and oscillates safely until <code>Max Steps</code> expires.</td>
               </tr>
               <tr>
                 <td><strong>Score</strong></td>
                 <td>Cumulative PEAS performance score at the displayed frame.</td>
-                <td><code>Score(t) = 10 * dots_eaten - steps + 500*I(WIN) - 500*I(CAUGHT)</code>.</td>
+                <td><code>Score(t) = 10*dots + 200*scared_ghosts - steps + 500*I(WIN) - 500*I(CAUGHT)</code>.</td>
                 <td>Higher is better. Compare final scores across depths and policies to assess decision quality.</td>
               </tr>
               <tr>
@@ -2065,12 +2087,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="section-box">
-      <div class="section-head"><span>5. Transparently Documented Controlled Study Simplifications (See RESEARCH_VERIFICATION.md)</span></div>
+      <div class="section-head"><span>5. Transparently Documented Modeling Notes (See RESEARCH_VERIFICATION.md)</span></div>
       <div class="section-body">
-        <p style="margin-top:0;">To isolate search-tree pruning (Standard Minimax vs. Alpha-Beta) as the sole experimental variable while keeping the simulator self-contained and fully reproducible:</p>
+        <p style="margin-top:0;">This simulator implements the complete multi-agent PEAS environment (including <code>Stop</code>, power capsules <code>o</code>, and per-ghost scared timers) while keeping branch pruning as the sole difference between System A and System B:</p>
         <ol class="rule-list">
-          <li><strong><code>Stop</code> Action Omitted:</strong> Pac-Man selects strictly from <code>{North, South, East, West}</code> to prevent zero-progress standing loops.</li>
-          <li><strong>No Power Capsules / Scared Ghost Timers:</strong> Excluded so ghosts remain strictly adversarial (zero-sum) without non-stationary <code>+200</code> scared-ghost phases.</li>
+          <li><strong>Compact Scared Timer Duration (<code>SCARED_TIME = 12</code>):</strong> Scaled cleanly to our 7x7, 11x7, and 15x9 grids so scared phases both enable tactical ghost-hunting (+200) and expire naturally within normal episodes.</li>
           <li><strong>Manhattan Distance Heuristic:</strong> <code>Eval(s)</code> uses fast <code>O(1)</code> Manhattan distance instead of BFS wall-aware shortest-path distance (noted as a heuristic limitation when walls separate Pac-Man from pellets).</li>
           <li><strong>Equal-Value Tie-Breaking Under Move Ordering:</strong> While <code>AlphaBetaAgent(move_ordering=True)</code> always preserves the exact optimal minimax root <em>value</em>, reordering children can pick a different equally optimal action when two moves share the exact same backed-up utility.</li>
         </ol>
@@ -2184,6 +2205,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     const showGrid = $("opt-grid") ? $("opt-grid").checked : true;
     const walls = new Set(st.walls.map(w => w[0] + "," + w[1]));
+    const timers = st.scared_timers || st.ghosts.map(() => 0);
 
     if (showGrid) {
       for (let y = 0; y < st.height; y++) {
@@ -2191,7 +2213,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
           if (walls.has(x + "," + y)) continue;
           const px = pad + x * cell, py = pad + y * cell;
           let minG = 99;
-          st.ghosts.forEach(g => {
+          st.ghosts.forEach((g, idx) => {
+            if ((timers[idx] || 0) > 0) return; // Scared ghosts are edible, not danger zones
             const d = Math.abs(x - g[0]) + Math.abs(y - g[1]);
             if (d < minG) minG = d;
           });
@@ -2228,6 +2251,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ctx.fillRect(cx, cy, dotSize, dotSize);
     });
 
+    // Power capsules (larger bright framed square)
+    const capSize = Math.max(8, Math.floor(cell * 0.36));
+    (st.capsules || []).forEach(([x, y]) => {
+      const cx = Math.floor(pad + (x + 0.5) * cell - capSize / 2);
+      const cy = Math.floor(pad + (y + 0.5) * cell - capSize / 2);
+      ctx.fillStyle = "#ffb900";
+      ctx.fillRect(cx, cy, capSize, capSize);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(cx + 0.5, cy + 0.5, capSize - 1, capSize - 1);
+    });
+
     // Pac-Man
     const [pmx, pmy] = st.pacman;
     const pcx = pad + (pmx + 0.5) * cell, pcy = pad + (pmy + 0.5) * cell;
@@ -2238,6 +2273,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ctx.beginPath();
       ctx.moveTo(pcx - pr, pcy - pr); ctx.lineTo(pcx + pr, pcy + pr);
       ctx.moveTo(pcx + pr, pcy - pr); ctx.lineTo(pcx - pr, pcy + pr);
+      ctx.stroke();
+    } else if (actionDir === "Stop") {
+      ctx.fillStyle = "#ffb900";
+      ctx.beginPath();
+      ctx.arc(pcx, pcy, pr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#111111";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pcx, pcy); ctx.lineTo(pcx + pr * 0.85, pcy);
       ctx.stroke();
     } else {
       const dirAngle = { East: 0, South: Math.PI / 2, West: Math.PI, North: -Math.PI / 2 }[actionDir] ?? 0;
@@ -2250,16 +2295,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ctx.fill();
     }
 
-    // Ghosts
+    // Ghosts (active colors vs. Scared Blue with live countdown timer)
     const ghostColors = ["#e81123", "#00b7c3", "#e3008c", "#f7630c"];
     st.ghosts.forEach(([gx, gy], idx) => {
       const cx = pad + (gx + 0.5) * cell, cy = pad + (gy + 0.5) * cell;
       const r = Math.floor(cell * 0.35);
-      ctx.fillStyle = ghostColors[idx % ghostColors.length];
+      const tmr = timers[idx] || 0;
+      const scared = tmr > 0;
+      ctx.fillStyle = scared ? "#1f51ff" : ghostColors[idx % ghostColors.length];
       ctx.fillRect(cx - r, cy - r * 0.25, r * 2, r * 1.1);
       ctx.beginPath();
       ctx.arc(cx, cy - r * 0.2, r, Math.PI, 0);
       ctx.fill();
+      if (scared) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(cx - r + 0.5, cy - r * 0.25, r * 2 - 1, r * 1.1);
+      }
       const ew = Math.max(3, Math.floor(r * 0.35));
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(cx - r * 0.55, cy - r * 0.45, ew, ew);
@@ -2268,9 +2320,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ctx.fillRect(cx - r * 0.45, cy - r * 0.35, Math.max(2, ew - 2), Math.max(2, ew - 2));
       ctx.fillRect(cx + r * 0.25, cy - r * 0.35, Math.max(2, ew - 2), Math.max(2, ew - 2));
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold " + Math.max(9, Math.floor(cell * 0.27)) + "px Consolas, monospace";
+      ctx.font = "bold " + Math.max(9, Math.floor(cell * 0.26)) + "px Consolas, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("G" + (idx + 1), cx, cy + r * 0.68);
+      ctx.fillText(scared ? ("S" + tmr) : ("G" + (idx + 1)), cx, cy + r * 0.68);
     });
   }
 
@@ -2326,8 +2378,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ["Score", bd.score],
       ["Food Bonus", (bd.food_bonus >= 0 ? "+" : "") + bd.food_bonus],
       ["Food Left", bd.food_left_pen],
-      ["Ghost Pen", bd.ghost_pen],
-      ["Terminal", bd.terminal],
+      ["Capsules", bd.capsule_pen ?? 0],
+      ["Ghost Term", (bd.ghost_pen >= 0 ? "+" : "") + bd.ghost_pen],
       ["Eval(s)", bd.total]
     ].map(([k, v]) => `<div class="stat-cell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
@@ -2717,7 +2769,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <tr><td>Game Score</td><td><code>${b.score}</code></td></tr>
             <tr><td>Food Bonus</td><td><code>+${b.food_bonus}</code></td></tr>
             <tr><td>Food Left Pen</td><td><code>${b.food_left_pen}</code></td></tr>
-            <tr><td>Ghost Penalty</td><td><code>${b.ghost_pen}</code></td></tr>
+            <tr><td>Capsules Pen</td><td><code>${b.capsule_pen ?? 0}</code></td></tr>
+            <tr><td>Ghost Term</td><td><code>${b.ghost_pen >= 0 ? "+" : ""}${b.ghost_pen}</code></td></tr>
           </table>
         </div>
       `;
