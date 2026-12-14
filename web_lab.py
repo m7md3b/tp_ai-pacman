@@ -1896,8 +1896,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <thead><tr><th>Maze Layout</th><th>Grid Size</th><th>Ghosts (k)</th><th>Food Dots</th><th>Power Capsules</th></tr></thead>
             <tbody>
               <tr><td><code>miniClassic</code></td><td>7 x 7</td><td>1</td><td>17</td><td>1</td></tr>
-              <tr><td><code>smallClassic</code></td><td>11 x 7</td><td>2</td><td>34</td><td>2</td></tr>
-              <tr><td><code>mediumClassic</code></td><td>15 x 9</td><td>2</td><td>70</td><td>2</td></tr>
+              <tr><td><code>smallClassic</code></td><td>11 x 7</td><td>2</td><td>30</td><td>2</td></tr>
+              <tr><td><code>mediumClassic</code></td><td>15 x 9</td><td>2</td><td>61</td><td>2</td></tr>
             </tbody>
           </table>
           <ul class="rule-list">

@@ -10,8 +10,8 @@ Following **Russell & Norvig (2020, Ch. 2 & Ch. 5)** and the **UC Berkeley CS188
 
 - **Environment:** Closed 2D discrete grid composed of impassable walls (`%`), open corridors (` `), food dots (`.`), power capsules (`o`), one maximizing Pac-Man agent (`P`, agent index `0`), and `k` minimizing ghosts (`G1..Gk`, agent indices `1..k`).
   - `miniClassic`: 7x7 grid, 1 ghost, 17 food dots, 1 power capsule
-  - `smallClassic`: 11x7 grid, 2 ghosts, 34 food dots, 2 power capsules
-  - `mediumClassic`: 15x9 grid, 2 ghosts, 70 food dots, 2 power capsules
+  - `smallClassic`: 11x7 grid, 2 ghosts, 30 food dots, 2 power capsules
+  - `mediumClassic`: 15x9 grid, 2 ghosts, 61 food dots, 2 power capsules
 - **Sensors (Fully Observable):** Exact coordinates of Pac-Man and every ghost, **per-ghost scared timers (`scared_timers`)**, full wall/food/capsule grids, remaining dot count, and current score.
 - **Actuators (Legal Moves):**
   - Pac-Man (`agent 0`): `{North, South, East, West, Stop}` into non-wall neighboring cells (evaluated in canonical order `North, South, East, West, Stop`).
