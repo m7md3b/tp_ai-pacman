@@ -99,19 +99,19 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     agent_kind = params.get("agent", "alphabeta_ordered")
     if agent_kind not in ("minimax", "alphabeta", "alphabeta_ordered"):
         agent_kind = "alphabeta_ordered"
-    depth = max(1, min(int(params.get("depth", 2)), 4))
+    max_allowed_depth = 8 if maze_name == "miniClassic" else 6
+    req_depth = int(params.get("depth", 2))
+    depth = max(1, min(req_depth, max_allowed_depth))
     warning = None
-    if maze_name == "mediumClassic" and agent_kind == "minimax" and depth > 3:
-        depth = 3  # Prevent browser timeout on massive unpruned 2-ghost depth-4 tree
-        warning = "Clamped unpruned Minimax on mediumClassic to depth 3 to keep UI responsive."
+    if req_depth > max_allowed_depth:
+        warning = f"Clamped depth {req_depth} to {max_allowed_depth} on {maze_name} (2 ghosts = {max_allowed_depth * 3} plies)."
     ghost_policy = params.get("ghosts", "chasing")
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "chasing"
     seed = int(params.get("seed", 42))
     max_steps = max(1, min(int(params.get("max_steps", 80)), 150))
-    if maze_name == "smallClassic" and agent_kind == "minimax" and depth >= 4 and max_steps > 8:
-        max_steps = 8
-        warning = "Capped unpruned Minimax depth 4 on smallClassic at 8 steps (~1.5 s/move with Stop action) to keep UI responsive."
+    move_timeout_sec = float(params.get("_move_timeout_sec", 4.0))
+    episode_budget_sec = float(params.get("_episode_budget_sec", 12.0))
 
     rng = random.Random(seed)
     state = sim.load_maze(maze_name)
@@ -142,6 +142,8 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     total_ms = 0.0
     total_cutoffs = 0
     moves_made = 0
+    timed_out = False
+    episode_deadline = time.perf_counter() + episode_budget_sec
 
     while not state.is_terminal() and moves_made < max_steps:
         prev_score = state.score
@@ -149,7 +151,21 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         prev_caps = len(state.capsules)
 
         t0 = time.perf_counter()
-        action, root_val, nodes = agent.get_action(state)
+        move_deadline = min(t0 + move_timeout_sec, episode_deadline)
+        try:
+            action, root_val, nodes = agent.get_action(state, deadline=move_deadline)
+        except sim.SearchTimeout:
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            total_nodes += getattr(agent, "nodes_expanded", 0)
+            total_ms += dt_ms
+            total_cutoffs += getattr(agent, "cutoffs", 0)
+            timed_out = True
+            reason = (
+                f"{agent_kind} hit safety timeout ({move_timeout_sec:.1f}s/move or {episode_budget_sec:.0f}s run guard) "
+                f"at Step {moves_made + 1} (depth {depth}, {maze_name})."
+            )
+            warning = f"{warning} {reason}".strip() if warning else reason
+            break
         dt_ms = (time.perf_counter() - t0) * 1000.0
         cutoffs = getattr(agent, "cutoffs", 0)
 
@@ -206,6 +222,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         "seed": seed,
         "won": state.is_win(),
         "caught": state.is_lose(),
+        "timed_out": timed_out,
         "score": state.score,
         "steps": moves_made,
         "total_nodes": total_nodes,
@@ -224,20 +241,18 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     maze_name = params.get("maze", "smallClassic")
     if maze_name not in sim.MAZES:
         maze_name = "smallClassic"
-    depth = max(1, min(int(params.get("depth", 2)), 4))
+    max_allowed_depth = 8 if maze_name == "miniClassic" else 6
+    req_depth = int(params.get("depth", 2))
+    depth = max(1, min(req_depth, max_allowed_depth))
     ghost_policy = params.get("ghosts", "random")
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "random"
     seed = int(params.get("seed", 42))
     max_steps = max(1, min(int(params.get("max_steps", 80)), 150))
 
-    warning = None
-    if maze_name == "mediumClassic" and depth > 3:
-        depth = 3
-        warning = "Clamped Parallel Simulation on mediumClassic to depth 3 so System A (unpruned Minimax) stays responsive and all 3 runs remain comparable."
-    elif maze_name == "smallClassic" and depth >= 4 and max_steps > 8:
-        max_steps = 8
-        warning = "Capped Parallel Simulation at 8 steps on smallClassic depth 4 (~1.5 s/move for unpruned Minimax with Stop) so all 3 runs share an identical step cap."
+    warnings: List[str] = []
+    if req_depth > max_allowed_depth:
+        warnings.append(f"Clamped depth {req_depth} to {max_allowed_depth} on {maze_name} (2 ghosts = {max_allowed_depth * 3} plies).")
 
     shared_cfg = {
         "maze": maze_name,
@@ -245,6 +260,8 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
         "ghosts": ghost_policy,
         "seed": seed,
         "max_steps": max_steps,
+        "_move_timeout_sec": 2.5,
+        "_episode_budget_sec": 8.0,
     }
     runs: Dict[str, Dict[str, Any]] = {}
     for kind in ("minimax", "alphabeta", "alphabeta_ordered"):
@@ -254,16 +271,35 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             cum += int(fr["nodes"])
             fr["cum_nodes"] = cum
         runs[kind] = run_data
+        if run_data["summary"].get("warning"):
+            warnings.append(run_data["summary"]["warning"])
 
     s_mm = runs["minimax"]["summary"]
     s_ab = runs["alphabeta"]["summary"]
     s_ao = runs["alphabeta_ordered"]["summary"]
 
-    mm_nodes = max(s_mm["total_nodes"], 1)
-    ab_def_cut = round(100.0 * (1.0 - s_ab["total_nodes"] / mm_nodes), 1)
-    ab_ord_cut = round(100.0 * (1.0 - s_ao["total_nodes"] / mm_nodes), 1)
-    ab_def_spd = round(s_mm["total_ms"] / max(s_ab["total_ms"], 0.001), 2)
-    ab_ord_spd = round(s_mm["total_ms"] / max(s_ao["total_ms"], 0.001), 2)
+    # Compare per-move averages if step counts differ due to safety timeout;
+    # identical to total ratio whenever step counts match.
+    if s_mm["steps"] == 0:
+        ab_def_cut = None
+        ab_ord_cut = None
+        ab_def_spd = None
+        ab_ord_spd = None
+    else:
+        mm_rate_n = max(s_mm["avg_nodes_per_move"], 1.0)
+        mm_rate_ms = max(s_mm["avg_ms_per_move"], 0.001)
+        if s_ab["steps"] > 0:
+            ab_def_cut = round(100.0 * (1.0 - s_ab["avg_nodes_per_move"] / mm_rate_n), 1)
+            ab_def_spd = round(mm_rate_ms / max(s_ab["avg_ms_per_move"], 0.001), 2)
+        else:
+            ab_def_cut = None
+            ab_def_spd = None
+        if s_ao["steps"] > 0:
+            ab_ord_cut = round(100.0 * (1.0 - s_ao["avg_nodes_per_move"] / mm_rate_n), 1)
+            ab_ord_spd = round(mm_rate_ms / max(s_ao["avg_ms_per_move"], 0.001), 2)
+        else:
+            ab_ord_cut = None
+            ab_ord_spd = None
 
     # Check exact trajectory equivalence (and detect equal-value tie-break divergence if any)
     def _first_diff(frames_a: List[Dict[str, Any]], frames_b: List[Dict[str, Any]]) -> Optional[int]:
@@ -277,10 +313,13 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     diff_ab_ord = _first_diff(runs["minimax"]["frames"], runs["alphabeta_ordered"]["frames"])
 
     def _outcome_tag(s: Dict[str, Any]) -> str:
+        if s.get("timed_out"):
+            return "TIMEOUT"
         return "WIN" if s["won"] else ("CAUGHT" if s["caught"] else "CAP")
 
     outcomes = [_outcome_tag(s_mm), _outcome_tag(s_ab), _outcome_tag(s_ao)]
     scores = [s_mm["score"], s_ab["score"], s_ao["score"]]
+    warning = " | ".join(warnings) if warnings else None
 
     return {
         "config": {
@@ -297,6 +336,7 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             "ab_ord_node_cut_pct": ab_ord_cut,
             "ab_def_speedup": ab_def_spd,
             "ab_ord_speedup": ab_ord_spd,
+            "any_timed_out": bool(s_mm["timed_out"] or s_ab["timed_out"] or s_ao["timed_out"]),
             "all_scores_equal": len(set(scores)) == 1,
             "all_outcomes_equal": len(set(outcomes)) == 1,
             "first_diff_ab_def": diff_ab_def,
@@ -310,7 +350,7 @@ def api_compare(params: Dict[str, Any]) -> Dict[str, Any]:
     maze_name = params.get("maze", "smallClassic")
     if maze_name not in sim.MAZES:
         maze_name = "smallClassic"
-    depth = max(1, min(int(params.get("depth", 2)), 3 if maze_name != "miniClassic" else 4))
+    depth = max(1, min(int(params.get("depth", 2)), 4 if maze_name != "miniClassic" else 6))
     ghost_policy = params.get("ghosts", "chasing")
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "chasing"
@@ -327,22 +367,26 @@ def api_compare(params: Dict[str, Any]) -> Dict[str, Any]:
     tot_mm = tot_ab = tot_ao = 0
     tot_ms_mm = tot_ms_ab = tot_ms_ao = 0.0
     all_matched = True
+    cmp_deadline = time.perf_counter() + 10.0
 
     for step in range(1, steps_limit + 1):
         if state.is_terminal():
             break
 
-        t0 = time.perf_counter()
-        a_mm, v_mm, n_mm = mm.get_action(state)
-        ms_mm = (time.perf_counter() - t0) * 1000.0
+        try:
+            t0 = time.perf_counter()
+            a_mm, v_mm, n_mm = mm.get_action(state, deadline=cmp_deadline)
+            ms_mm = (time.perf_counter() - t0) * 1000.0
 
-        t0 = time.perf_counter()
-        a_ab, v_ab, n_ab = ab_def.get_action(state)
-        ms_ab = (time.perf_counter() - t0) * 1000.0
+            t0 = time.perf_counter()
+            a_ab, v_ab, n_ab = ab_def.get_action(state, deadline=cmp_deadline)
+            ms_ab = (time.perf_counter() - t0) * 1000.0
 
-        t0 = time.perf_counter()
-        a_ao, v_ao, n_ao = ab_ord.get_action(state)
-        ms_ao = (time.perf_counter() - t0) * 1000.0
+            t0 = time.perf_counter()
+            a_ao, v_ao, n_ao = ab_ord.get_action(state, deadline=cmp_deadline)
+            ms_ao = (time.perf_counter() - t0) * 1000.0
+        except sim.SearchTimeout:
+            break
 
         match = (abs(v_mm - v_ab) < 1e-9) and (abs(v_mm - v_ao) < 1e-9)
         all_matched = all_matched and match
@@ -429,7 +473,7 @@ def api_explain(params: Dict[str, Any]) -> Dict[str, Any]:
     maze_name = params.get("maze", "miniClassic")
     if maze_name not in sim.MAZES:
         maze_name = "miniClassic"
-    depth = max(1, min(int(params.get("depth", 2)), 3))
+    depth = max(1, min(int(params.get("depth", 2)), 4 if maze_name != "miniClassic" else 6))
     ghost_policy = params.get("ghosts", "chasing")
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "chasing"
@@ -440,13 +484,17 @@ def api_explain(params: Dict[str, Any]) -> Dict[str, Any]:
     state = sim.load_maze(maze_name)
     agent = sim.MinimaxAgent(depth=depth)
     steps_data = []
+    exp_deadline = time.perf_counter() + 10.0
 
     for step in range(1, steps_limit + 1):
         if state.is_terminal():
             break
         before_state = state_to_dict(state)
         t0 = time.perf_counter()
-        best_act, best_val, nodes = agent.get_action(state)
+        try:
+            best_act, best_val, nodes = agent.get_action(state, deadline=exp_deadline)
+        except sim.SearchTimeout:
+            break
         ms = (time.perf_counter() - t0) * 1000.0
 
         candidates = []
@@ -504,7 +552,7 @@ def api_trace(params: Dict[str, Any]) -> Dict[str, Any]:
     maze_name = params.get("maze", "smallClassic")
     if maze_name not in sim.MAZES:
         maze_name = "smallClassic"
-    depth = max(1, min(int(params.get("depth", 2)), 3 if maze_name == "miniClassic" else 2))
+    depth = max(1, min(int(params.get("depth", 2)), 4 if maze_name == "miniClassic" else 3))
     move_ordering = bool(params.get("move_ordering", True))
     step_offset = max(0, min(int(params.get("step_offset", 0)), 30))
     ghost_policy = params.get("ghosts", "chasing")
@@ -776,7 +824,7 @@ def api_timed_race(params: Dict[str, Any]) -> Dict[str, Any]:
         ("alphabeta", "System B1: Alpha-Beta (Default)"),
         ("alphabeta_ordered", "System B2: Alpha-Beta (Ordered)"),
     ]:
-        ag = sim.TimedSearchAgent(kind, time_limit_ms=time_limit_ms, max_depth=8)
+        ag = sim.TimedSearchAgent(kind, time_limit_ms=time_limit_ms, max_depth=10)
         act, val, nodes, depth_done, elapsed = ag.get_action(state)
         results.append(
             {
@@ -1342,7 +1390,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="alphabeta_ordered" selected>System B2: Alpha-Beta (Ordered)</option>
         </select>
       </div>
-      <div class="field"><label for="play-depth">Depth</label><input id="play-depth" type="number" min="1" max="4" value="2" style="width:64px"></div>
+      <div class="field"><label for="play-depth">Depth</label><input id="play-depth" type="number" min="1" max="8" value="2" style="width:64px" title="Up to Depth 6 on 2-ghost mazes (18 plies) and Depth 8 on miniClassic"></div>
       <div class="field">
         <label for="play-ghosts">Ghost Policy</label>
         <select id="play-ghosts">
@@ -1429,9 +1477,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Outcome</strong><br><span class="tag ok">WIN</span> <span class="tag bad">CAUGHT</span> <span class="tag warn">CAP</span></td>
-              <td>Final termination status of the full episode. <strong>CAP</strong> means the simulation reached the configured <code>Max Steps</code> limit while Pac-Man was still alive with food remaining (prevents infinite cautious loops; not an error).</td>
-              <td><code>WIN</code> if <code>!caught &amp;&amp; |Food| == 0</code>; <code>CAUGHT</code> if <code>pacman_pos</code> collides with an active ghost (<code>scared_timer == 0</code>); otherwise <code>CAP</code> when <code>steps == max_steps</code>.</td>
+              <td><strong>Outcome</strong><br><span class="tag ok">WIN</span> <span class="tag bad">CAUGHT</span> <span class="tag warn">CAP</span> <span class="tag bad">TIMEOUT</span></td>
+              <td>Final termination status of the full episode. <strong>CAP</strong> means the simulation reached the configured <code>Max Steps</code> limit while Pac-Man was still alive with food remaining. <strong>TIMEOUT</strong> means an algorithm hit the UI safety guard (2.5-4.0 s/move or 8-12 s run cap) on a deep tree (e.g., unpruned Minimax at depth 5+).</td>
+              <td><code>WIN</code> if <code>!caught &amp;&amp; |Food| == 0</code>; <code>CAUGHT</code> if <code>pacman_pos</code> collides with an active ghost (<code>scared_timer == 0</code>); <code>TIMEOUT</code> if search deadline expires; otherwise <code>CAP</code> when <code>steps == max_steps</code>.</td>
             </tr>
             <tr>
               <td><strong>Score</strong></td>
@@ -1475,7 +1523,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
         </select>
       </div>
-      <div class="field"><label for="par-depth">Depth</label><input id="par-depth" type="number" min="1" max="4" value="2" style="width:64px"></div>
+      <div class="field"><label for="par-depth">Depth</label><input id="par-depth" type="number" min="1" max="8" value="2" style="width:64px" title="Up to Depth 6 on 2-ghost mazes and Depth 8 on miniClassic (with per-agent safety timeout)"></div>
       <div class="field">
         <label for="par-ghosts">Ghost Policy</label>
         <select id="par-ghosts">
@@ -1641,7 +1689,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="mediumClassic">mediumClassic (2 Ghosts)</option>
         </select>
       </div>
-      <div class="field"><label for="cmp-depth">Depth</label><input id="cmp-depth" type="number" min="1" max="3" value="2" style="width:64px"></div>
+      <div class="field"><label for="cmp-depth">Depth</label><input id="cmp-depth" type="number" min="1" max="6" value="2" style="width:64px"></div>
       <div class="field">
         <label for="cmp-ghosts">Ghosts</label>
         <select id="cmp-ghosts">
@@ -1705,7 +1753,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="smallClassic">smallClassic (2 Ghosts)</option>
         </select>
       </div>
-      <div class="field"><label for="exp-depth">Depth</label><input id="exp-depth" type="number" min="1" max="3" value="2" style="width:64px"></div>
+      <div class="field"><label for="exp-depth">Depth</label><input id="exp-depth" type="number" min="1" max="6" value="2" style="width:64px"></div>
       <div class="field">
         <label for="exp-ghosts">Ghosts</label>
         <select id="exp-ghosts">
@@ -1751,7 +1799,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="smallClassic" selected>smallClassic (2 Ghosts)</option>
         </select>
       </div>
-      <div class="field"><label for="tr-depth">Depth</label><input id="tr-depth" type="number" min="1" max="2" value="2" style="width:64px"></div>
+      <div class="field"><label for="tr-depth">Depth</label><input id="tr-depth" type="number" min="1" max="4" value="2" style="width:64px"></div>
       <div class="field">
         <label for="tr-order">Move Ordering</label>
         <select id="tr-order">
@@ -2366,7 +2414,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     drawMaze("canvas-play", fr.state, fr.action);
     $("play-event-line").textContent = `Step ${fr.step} | Action=${fr.action} | ${fr.event} | Delta=${fr.delta_score >= 0 ? "+" : ""}${fr.delta_score} | Food=${fr.state.food.length}`;
 
-    $("pk-out").innerHTML = sum.won ? '<span class="tag ok">WIN</span>' : (sum.caught ? '<span class="tag bad">CAUGHT</span>' : '<span class="tag warn">CAP</span>');
+    $("pk-out").innerHTML = sum.timed_out
+      ? '<span class="tag bad">TIMEOUT</span>'
+      : (sum.won ? '<span class="tag ok">WIN</span>' : (sum.caught ? '<span class="tag bad">CAUGHT</span>' : '<span class="tag warn">CAP</span>'));
     $("pk-score").textContent = fr.state.score;
     $("pk-move").textContent = `${fr.action} (${fr.value})`;
     $("pk-nodes").textContent = `${fr.nodes} / ${sum.total_nodes}`;
@@ -2458,8 +2508,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (s.warning) { wb.textContent = "Notice: " + s.warning; wb.style.display = "block"; }
       else { wb.style.display = "none"; }
       renderPlayFrame(0);
-      addLog("Play", s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")} | Score=${s.score} (${s.steps} steps)`);
-      setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${s.won ? "WIN" : "Score " + s.score}, ${s.total_nodes} nodes).`);
+      const outLabel = s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP"));
+      addLog("Play", s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${outLabel} | Score=${s.score} (${s.steps} steps)`);
+      setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${outLabel}, Score ${s.score}, ${s.total_nodes.toLocaleString()} nodes).`);
     } catch (e) { setStatus("Error: " + e.message); }
     finally { btn.disabled = false; btn.textContent = "Run Simulation"; }
   });
@@ -2491,6 +2542,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   // ---------------- TAB 2: PARALLEL SIMULATION (ALL 3) ----------------
   function outcomeTagHtml(sum) {
+    if (sum.timed_out) return '<span class="tag bad">TIMEOUT</span>';
     return sum.won ? '<span class="tag ok">WIN</span>'
       : (sum.caught ? '<span class="tag bad">CAUGHT</span>' : '<span class="tag warn">CAP</span>');
   }
@@ -2624,11 +2676,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (cfg.warning) { wb.textContent = "Notice: " + cfg.warning; wb.style.display = "block"; }
       else { wb.style.display = "none"; }
 
-      $("par-ab-tag").textContent = `-${cmp.ab_def_node_cut_pct}% nodes | ${cmp.ab_def_speedup}x`;
-      $("par-ao-tag").textContent = `-${cmp.ab_ord_node_cut_pct}% nodes | ${cmp.ab_ord_speedup}x`;
+      const abCutStr = cmp.ab_def_node_cut_pct !== null ? `-${cmp.ab_def_node_cut_pct}%` : "N/A (MM timeout)";
+      const aoCutStr = cmp.ab_ord_node_cut_pct !== null ? `-${cmp.ab_ord_node_cut_pct}%` : "N/A (MM timeout)";
+      const abSpdStr = cmp.ab_def_speedup !== null ? `${cmp.ab_def_speedup}x` : "N/A";
+      const aoSpdStr = cmp.ab_ord_speedup !== null ? `${cmp.ab_ord_speedup}x` : "N/A";
+
+      $("par-ab-tag").textContent = cmp.ab_def_node_cut_pct !== null ? `${abCutStr} nodes | ${abSpdStr}` : (sAB.timed_out ? "Timed out" : "Ran (MM timeout)");
+      $("par-ao-tag").textContent = cmp.ab_ord_node_cut_pct !== null ? `${aoCutStr} nodes | ${aoSpdStr}` : (sAO.timed_out ? "Timed out" : "Ran (MM timeout)");
 
       const eqBadge = $("par-equiv-badge");
-      if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
+      if (cmp.any_timed_out) {
+        eqBadge.className = "tag warn";
+        eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "SAFETY TIMEOUT HIT";
+        $("par-equiv-note").textContent = `At depth ${cfg.depth} on ${cfg.maze}, unpruned search exceeded the per-move/run safety guard while Alpha-Beta continued running (demonstrating exponential O(b^m) intractability).`;
+      } else if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
         eqBadge.className = "tag ok";
         eqBadge.textContent = "ALL 3 IDENTICAL TRAJECTORY";
         $("par-equiv-note").textContent = "All 3 algorithms chose the exact same move at every step and achieved the exact same score, while Alpha-Beta pruned the search tree.";
@@ -2644,8 +2705,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       const rows = [
         { name: "System A: Standard Minimax", s: sMM, cut: "Baseline", spd: "1.00x" },
-        { name: "System B1: Alpha-Beta (Default)", s: sAB, cut: `-${cmp.ab_def_node_cut_pct}%`, spd: `${cmp.ab_def_speedup}x` },
-        { name: "System B2: Alpha-Beta (Ordered)", s: sAO, cut: `-${cmp.ab_ord_node_cut_pct}%`, spd: `${cmp.ab_ord_speedup}x` },
+        { name: "System B1: Alpha-Beta (Default)", s: sAB, cut: abCutStr, spd: abSpdStr },
+        { name: "System B2: Alpha-Beta (Ordered)", s: sAO, cut: aoCutStr, spd: aoSpdStr },
       ];
       $("par-summary-tbody").innerHTML = rows.map(r => `
         <tr>
@@ -2658,15 +2719,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <td><code>${r.s.total_cutoffs.toLocaleString()}</code></td>
           <td><code>${r.s.total_ms} ms</code></td>
           <td><code>${r.s.avg_ms_per_move} ms</code></td>
-          <td>${r.cut === "Baseline" ? '<span class="tag">Baseline</span>' : `<span class="tag ok">${r.cut}</span>`}</td>
+          <td>${r.cut === "Baseline" ? '<span class="tag">Baseline</span>' : (r.cut.startsWith("-") ? `<span class="tag ok">${r.cut}</span>` : `<span class="tag warn">${r.cut}</span>`)}</td>
           <td><code>${r.spd}</code></td>
         </tr>
       `).join("");
 
       $("par-scrubber").max = Math.max(0, cmp.max_frames - 1);
       renderParallelFrame(0);
-      addLog("Parallel (All 3)", cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${sMM.total_ms} -> ${sAO.total_ms}`, `-${cmp.ab_ord_node_cut_pct}% nodes | ${cmp.ab_ord_speedup}x | Score=${sAO.score}`);
-      setStatus(`Parallel simulation ready: AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes (${cmp.ab_ord_speedup}x faster) across ${sAO.steps} steps.`);
+      addLog("Parallel (All 3)", cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${sMM.total_ms} -> ${sAO.total_ms}`, `${aoCutStr} nodes | ${aoSpdStr} | Score=${sAO.score}`);
+      setStatus(cmp.ab_ord_node_cut_pct !== null
+        ? `Parallel simulation ready: AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes/move (${cmp.ab_ord_speedup}x faster) across ${sAO.steps} steps.`
+        : `Parallel simulation ready: Minimax hit safety timeout at depth ${cfg.depth}, while AB-Ordered completed ${sAO.steps} steps (Score=${sAO.score}).`);
     } catch (e) { setStatus("Error: " + e.message); }
     finally { btn.disabled = false; btn.textContent = "Run All 3 in Parallel"; }
   });

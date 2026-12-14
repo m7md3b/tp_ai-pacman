@@ -46,12 +46,12 @@ import argparse
 import csv
 import json
 import math
+from operator import itemgetter
 import os
 from pathlib import Path
 import random
 import sys
 import time
-from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -125,133 +125,397 @@ ACTION_ORDER = PACMAN_ACTION_ORDER
 # ----------------------------------------------------------------------------
 # 2. GAME STATE MODEL (PEAS Environment & Deterministic Transition Model)
 # ----------------------------------------------------------------------------
-@dataclass(frozen=True)
+class _MazeGeometry:
+    """Precomputed static maze tables (legal moves, Manhattan rings, ghost tables).
+
+    Shared across all GameState instances on the same layout so tree search
+    performs O(1) lookups with zero wall-set checks or coordinate scans.
+    """
+
+    __slots__ = (
+        "width",
+        "height",
+        "walls",
+        "idx_to_pos",
+        "pos_to_idx",
+        "pac_moves",
+        "pac_next_idxs",
+        "pac_action_names",
+        "ghost_moves",
+        "ghost_next_idxs",
+        "ghost_action_names",
+        "food_rings",
+        "dist_table",
+        "active_pen_table",
+        "scared_bonus_table",
+    )
+
+    def __init__(self, width: int, height: int, walls: frozenset):
+        self.width = width
+        self.height = height
+        self.walls = walls
+
+        n_cells = width * height
+        idx_to_pos: List[Tuple[int, int]] = [(i % width, i // width) for i in range(n_cells)]
+        pos_to_idx: Dict[Tuple[int, int], int] = {pos: i for i, pos in enumerate(idx_to_pos)}
+        self.idx_to_pos = tuple(idx_to_pos)
+        self.pos_to_idx = pos_to_idx
+
+        open_cells = [i for i, pos in enumerate(idx_to_pos) if pos not in walls]
+
+        pac_moves = []
+        pac_next_idxs = []
+        pac_action_names = []
+        ghost_moves = []
+        ghost_next_idxs = []
+        ghost_action_names = []
+
+        for idx in range(n_cells):
+            x, y = idx_to_pos[idx]
+            pm = []
+            pn = []
+            pa = []
+            for name in PACMAN_ACTION_ORDER:
+                dx, dy = ACTIONS[name]
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < width and 0 <= ny < height and (nx, ny) not in walls:
+                    nidx = ny * width + nx
+                    pm.append((name, nidx))
+                    pn.append(nidx)
+                    pa.append(name)
+            pac_moves.append(tuple(pm))
+            pac_next_idxs.append(tuple(pn))
+            pac_action_names.append(tuple(pa))
+
+            gm = []
+            gn = []
+            ga = []
+            for name in GHOST_ACTION_ORDER:
+                dx, dy = ACTIONS[name]
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < width and 0 <= ny < height and (nx, ny) not in walls:
+                    nidx = ny * width + nx
+                    gm.append((name, nidx))
+                    gn.append(nidx)
+                    ga.append(name)
+            ghost_moves.append(tuple(gm))
+            ghost_next_idxs.append(tuple(gn))
+            ghost_action_names.append(tuple(ga))
+
+        self.pac_moves = tuple(pac_moves)
+        self.pac_next_idxs = tuple(pac_next_idxs)
+        self.pac_action_names = tuple(pac_action_names)
+        self.ghost_moves = tuple(ghost_moves)
+        self.ghost_next_idxs = tuple(ghost_next_idxs)
+        self.ghost_action_names = tuple(ghost_action_names)
+
+        max_d = width + height
+        dist_table = []
+        active_pen_table = []
+        food_rings = []
+        for i in range(n_cells):
+            xi, yi = idx_to_pos[i]
+            d_row = []
+            ap_row = []
+            rings: Dict[int, int] = {}
+            for j in range(n_cells):
+                xj, yj = idx_to_pos[j]
+                d = abs(xi - xj) + abs(yi - yj)
+                d_row.append(d)
+                if d <= 1:
+                    ap_row.append(-250.0)
+                elif d == 2:
+                    ap_row.append(-30.0)
+                else:
+                    ap_row.append(-2.0 / (d + 1.0))
+            for j in open_cells:
+                d = d_row[j]
+                rings[d] = rings.get(d, 0) | (1 << j)
+            dist_table.append(tuple(d_row))
+            active_pen_table.append(tuple(ap_row))
+            food_rings.append(tuple((10.0 / (d + 1.0), rings[d]) for d in sorted(rings)))
+
+        self.dist_table = tuple(dist_table)
+        self.active_pen_table = tuple(active_pen_table)
+        self.food_rings = tuple(food_rings)
+        self.scared_bonus_table = tuple(25.0 / (d + 1.0) for d in range(max_d + 1))
+
+
+_GEOM_CACHE: Dict[Tuple[int, int, frozenset], _MazeGeometry] = {}
+
+
+def _get_geometry(width: int, height: int, walls: frozenset) -> _MazeGeometry:
+    key = (width, height, walls)
+    geom = _GEOM_CACHE.get(key)
+    if geom is None:
+        geom = _MazeGeometry(width, height, walls)
+        _GEOM_CACHE[key] = geom
+    return geom
+
+
+def _mask_to_frozenset(mask: int, idx_to_pos: Tuple[Tuple[int, int], ...]) -> frozenset:
+    items = []
+    m = mask
+    while m:
+        lsb = m & -m
+        items.append(idx_to_pos[lsb.bit_length() - 1])
+        m ^= lsb
+    return frozenset(items)
+
+
 class GameState:
-    walls: frozenset
-    width: int
-    height: int
-    pacman: Tuple[int, int]
-    ghosts: Tuple[Tuple[int, int], ...]
-    ghost_spawns: Tuple[Tuple[int, int], ...]
-    scared_timers: Tuple[int, ...]
-    food: frozenset
-    capsules: frozenset
-    score: int
-    steps: int = 0
-    caught: bool = False
+    """Immutable-semantics PEAS game state backed by bitmasks and static geometry."""
+
+    __slots__ = (
+        "_geom",
+        "walls",
+        "width",
+        "height",
+        "pacman",
+        "ghosts",
+        "ghost_spawns",
+        "scared_timers",
+        "_pac_idx",
+        "_ghost_idxs",
+        "_spawn_idxs",
+        "_food_mask",
+        "_food_count",
+        "_cap_mask",
+        "_cap_count",
+        "_food_cache",
+        "_cap_cache",
+        "score",
+        "steps",
+        "caught",
+    )
+
+    def __init__(
+        self,
+        walls: frozenset,
+        width: int,
+        height: int,
+        pacman: Tuple[int, int],
+        ghosts: Tuple[Tuple[int, int], ...],
+        ghost_spawns: Tuple[Tuple[int, int], ...],
+        scared_timers: Tuple[int, ...],
+        food: frozenset,
+        capsules: frozenset,
+        score: int,
+        steps: int = 0,
+        caught: bool = False,
+    ):
+        geom = _get_geometry(width, height, walls)
+        p2i = geom.pos_to_idx
+        self._geom = geom
+        self.walls = walls
+        self.width = width
+        self.height = height
+        self.pacman = pacman
+        self.ghosts = ghosts
+        self.ghost_spawns = ghost_spawns
+        self.scared_timers = scared_timers
+        self._pac_idx = p2i[pacman]
+        self._ghost_idxs = tuple(p2i[g] for g in ghosts)
+        self._spawn_idxs = tuple(p2i[g] for g in ghost_spawns)
+
+        fmask = 0
+        for fx, fy in food:
+            fmask |= 1 << (fy * width + fx)
+        cmask = 0
+        for cx, cy in capsules:
+            cmask |= 1 << (cy * width + cx)
+
+        self._food_mask = fmask
+        self._food_count = len(food)
+        self._cap_mask = cmask
+        self._cap_count = len(capsules)
+        self._food_cache: Optional[frozenset] = food if isinstance(food, frozenset) else frozenset(food)
+        self._cap_cache: Optional[frozenset] = capsules if isinstance(capsules, frozenset) else frozenset(capsules)
+        self.score = score
+        self.steps = steps
+        self.caught = caught
+
+    @classmethod
+    def _fast(
+        cls,
+        geom: _MazeGeometry,
+        pac_idx: int,
+        ghost_idxs: Tuple[int, ...],
+        spawn_idxs: Tuple[int, ...],
+        ghost_spawns: Tuple[Tuple[int, int], ...],
+        scared_timers: Tuple[int, ...],
+        food_mask: int,
+        food_count: int,
+        cap_mask: int,
+        cap_count: int,
+        score: int,
+        steps: int,
+        caught: bool,
+        food_cache: Optional[frozenset] = None,
+        cap_cache: Optional[frozenset] = None,
+    ) -> "GameState":
+        obj = cls.__new__(cls)
+        i2p = geom.idx_to_pos
+        obj._geom = geom
+        obj.walls = geom.walls
+        obj.width = geom.width
+        obj.height = geom.height
+        obj.pacman = i2p[pac_idx]
+        obj.ghosts = tuple(i2p[g] for g in ghost_idxs)
+        obj.ghost_spawns = ghost_spawns
+        obj.scared_timers = scared_timers
+        obj._pac_idx = pac_idx
+        obj._ghost_idxs = ghost_idxs
+        obj._spawn_idxs = spawn_idxs
+        obj._food_mask = food_mask
+        obj._food_count = food_count
+        obj._cap_mask = cap_mask
+        obj._cap_count = cap_count
+        obj._food_cache = food_cache
+        obj._cap_cache = cap_cache
+        obj.score = score
+        obj.steps = steps
+        obj.caught = caught
+        return obj
+
+    @property
+    def food(self) -> frozenset:
+        if self._food_cache is None:
+            self._food_cache = _mask_to_frozenset(self._food_mask, self._geom.idx_to_pos)
+        return self._food_cache
+
+    @property
+    def capsules(self) -> frozenset:
+        if self._cap_cache is None:
+            self._cap_cache = _mask_to_frozenset(self._cap_mask, self._geom.idx_to_pos)
+        return self._cap_cache
 
     def is_win(self) -> bool:
-        return (not self.caught) and len(self.food) == 0
+        return (not self.caught) and self._food_count == 0
 
     def is_lose(self) -> bool:
         return self.caught
 
     def is_terminal(self) -> bool:
-        return self.is_win() or self.is_lose()
+        return self.caught or self._food_count == 0
 
     def num_agents(self) -> int:
-        return 1 + len(self.ghosts)
+        return 1 + len(self._ghost_idxs)
 
     def legal_actions(self, agent_index: int) -> List[str]:
-        if self.is_terminal():
+        if self.caught or self._food_count == 0:
             return []
         if agent_index == 0:
-            x, y = self.pacman
-            order = PACMAN_ACTION_ORDER
-        else:
-            x, y = self.ghosts[agent_index - 1]
-            order = GHOST_ACTION_ORDER
-        moves = []
-        for name in order:
-            dx, dy = ACTIONS[name]
-            nx, ny = x + dx, y + dy
-            if (nx, ny) not in self.walls and 0 <= nx < self.width and 0 <= ny < self.height:
-                moves.append(name)
-        return moves
+            return list(self._geom.pac_action_names[self._pac_idx])
+        return list(self._geom.ghost_action_names[self._ghost_idxs[agent_index - 1]])
 
     def generate_successor(self, agent_index: int, action: str) -> "GameState":
         dx, dy = ACTIONS[action]
+        geom = self._geom
+        w = geom.width
         if agent_index == 0:
-            nx, ny = self.pacman[0] + dx, self.pacman[1] + dy
-            new_pac = (nx, ny)
+            nx = self.pacman[0] + dx
+            ny = self.pacman[1] + dy
+            new_pac_idx = ny * w + nx
             new_score = self.score - 1  # -1 per time step (including Stop)
-            new_food = self.food
-            new_capsules = self.capsules
-            ghosts_list = list(self.ghosts)
-            timers_list = list(self.scared_timers)
+            new_food_mask = self._food_mask
+            new_food_cnt = self._food_count
+            new_food_cache = self._food_cache
+            new_cap_mask = self._cap_mask
+            new_cap_cnt = self._cap_count
+            new_cap_cache = self._cap_cache
+            ghost_idxs = self._ghost_idxs
+            timers = self.scared_timers
+            spawn_idxs = self._spawn_idxs
             caught = False
 
             # Check ghost collision first: active ghost catches Pac-Man (-500),
             # scared ghost is eaten (+200) and returns to its spawn tile.
-            for idx, gpos in enumerate(ghosts_list):
-                if gpos == new_pac:
-                    if timers_list[idx] == 0:
+            g_mut = None
+            t_mut = None
+            for idx, g_idx in enumerate(ghost_idxs):
+                if g_idx == new_pac_idx:
+                    if timers[idx] == 0:
                         caught = True
                         new_score -= 500
                         break
                     else:
                         new_score += 200
-                        ghosts_list[idx] = self.ghost_spawns[idx]
-                        timers_list[idx] = 0
+                        if g_mut is None:
+                            g_mut = list(ghost_idxs)
+                            t_mut = list(timers)
+                        g_mut[idx] = spawn_idxs[idx]
+                        t_mut[idx] = 0
 
             if not caught:
-                if new_pac in new_food:
-                    new_food = new_food - {new_pac}
+                bit = 1 << new_pac_idx
+                if new_food_mask & bit:
+                    new_food_mask ^= bit
+                    new_food_cnt -= 1
+                    new_food_cache = None
                     new_score += 10
-                    if len(new_food) == 0:
+                    if new_food_cnt == 0:
                         new_score += 500
-                if new_pac in new_capsules:
-                    new_capsules = new_capsules - {new_pac}
-                    timers_list = [SCARED_TIME for _ in ghosts_list]
+                if new_cap_mask & bit:
+                    new_cap_mask ^= bit
+                    new_cap_cnt -= 1
+                    new_cap_cache = None
+                    t_mut = [SCARED_TIME for _ in ghost_idxs]
 
-            return GameState(
-                walls=self.walls,
-                width=self.width,
-                height=self.height,
-                pacman=new_pac,
-                ghosts=tuple(ghosts_list),
+            return GameState._fast(
+                geom=geom,
+                pac_idx=new_pac_idx,
+                ghost_idxs=tuple(g_mut) if g_mut is not None else ghost_idxs,
+                spawn_idxs=spawn_idxs,
                 ghost_spawns=self.ghost_spawns,
-                scared_timers=tuple(timers_list),
-                food=new_food,
-                capsules=new_capsules,
+                scared_timers=tuple(t_mut) if t_mut is not None else timers,
+                food_mask=new_food_mask,
+                food_count=new_food_cnt,
+                cap_mask=new_cap_mask,
+                cap_count=new_cap_cnt,
                 score=new_score,
                 steps=self.steps + 1,
                 caught=caught,
+                food_cache=new_food_cache,
+                cap_cache=new_cap_cache,
             )
         else:
-            g_idx = agent_index - 1
-            gx, gy = self.ghosts[g_idx]
-            new_g = (gx + dx, gy + dy)
-            ghosts_list = list(self.ghosts)
+            g_i = agent_index - 1
+            gx, gy = self.ghosts[g_i]
+            new_g_idx = (gy + dy) * w + (gx + dx)
+            ghosts_list = list(self._ghost_idxs)
             timers_list = list(self.scared_timers)
-            was_scared = timers_list[g_idx] > 0
-            ghosts_list[g_idx] = new_g
-            timers_list[g_idx] = max(0, timers_list[g_idx] - 1)
+            was_scared = timers_list[g_i] > 0
+            ghosts_list[g_i] = new_g_idx
+            timers_list[g_i] = timers_list[g_i] - 1 if was_scared else 0
 
             caught = False
             new_score = self.score
-            if new_g == self.pacman:
+            if new_g_idx == self._pac_idx:
                 if was_scared:
                     new_score += 200
-                    ghosts_list[g_idx] = self.ghost_spawns[g_idx]
-                    timers_list[g_idx] = 0
+                    ghosts_list[g_i] = self._spawn_idxs[g_i]
+                    timers_list[g_i] = 0
                 else:
                     caught = True
                     new_score -= 500
 
-            return GameState(
-                walls=self.walls,
-                width=self.width,
-                height=self.height,
-                pacman=self.pacman,
-                ghosts=tuple(ghosts_list),
+            return GameState._fast(
+                geom=geom,
+                pac_idx=self._pac_idx,
+                ghost_idxs=tuple(ghosts_list),
+                spawn_idxs=self._spawn_idxs,
                 ghost_spawns=self.ghost_spawns,
                 scared_timers=tuple(timers_list),
-                food=self.food,
-                capsules=self.capsules,
+                food_mask=self._food_mask,
+                food_count=self._food_count,
+                cap_mask=self._cap_mask,
+                cap_count=self._cap_count,
                 score=new_score,
                 steps=self.steps,
                 caught=caught,
+                food_cache=self._food_cache,
+                cap_cache=self._cap_cache,
             )
 
     def render(self) -> str:
@@ -314,6 +578,95 @@ def manhattan(a: Tuple[int, int], b: Tuple[int, int]) -> int:
 # ----------------------------------------------------------------------------
 # 3. SHARED HEURISTIC EVALUATION FUNCTION (Identical for System A & System B)
 # ----------------------------------------------------------------------------
+def _food_bonus_fast(food_rings: Tuple[Tuple[Tuple[float, int], ...], ...], pac_idx: int, food_mask: int) -> float:
+    for bonus, rmask in food_rings[pac_idx]:
+        if food_mask & rmask:
+            return bonus
+    return 0.0
+
+
+def _eval_fast(
+    food_rings: Tuple[Tuple[Tuple[float, int], ...], ...],
+    dist_table: Tuple[Tuple[int, ...], ...],
+    active_pen_table: Tuple[Tuple[float, ...], ...],
+    scared_bonus_table: Tuple[float, ...],
+    pac_idx: int,
+    g_idxs: Tuple[int, ...],
+    timers: Tuple[int, ...],
+    food_mask: int,
+    food_cnt: int,
+    cap_cnt: int,
+    score: int,
+    caught: bool,
+    cached_food_bonus: float = -1.0,
+) -> float:
+    if caught:
+        return float(score) - 1000.0
+    if food_cnt == 0:
+        return float(score) + 1000.0
+
+    val = float(score)
+    if food_mask:
+        if cached_food_bonus >= 0.0:
+            val += cached_food_bonus
+        else:
+            for bonus, rmask in food_rings[pac_idx]:
+                if food_mask & rmask:
+                    val += bonus
+                    break
+        val -= 4.0 * food_cnt
+
+    if cap_cnt:
+        val -= 20.0 * cap_cnt
+
+    n_g = len(g_idxs)
+    if n_g == 2:
+        t0, t1 = timers
+        g0, g1 = g_idxs
+        if t0 == 0 and t1 == 0:
+            ap = active_pen_table[pac_idx]
+            val += ap[g0]
+            val += ap[g1]
+        else:
+            ap = active_pen_table[pac_idx]
+            dt = dist_table[pac_idx]
+            if t0 > 0:
+                d = dt[g0]
+                if d <= t0:
+                    val += scared_bonus_table[d]
+            else:
+                val += ap[g0]
+            if t1 > 0:
+                d = dt[g1]
+                if d <= t1:
+                    val += scared_bonus_table[d]
+            else:
+                val += ap[g1]
+    elif n_g == 1:
+        t0 = timers[0]
+        g0 = g_idxs[0]
+        if t0 == 0:
+            val += active_pen_table[pac_idx][g0]
+        else:
+            d = dist_table[pac_idx][g0]
+            if d <= t0:
+                val += scared_bonus_table[d]
+    else:
+        ap = active_pen_table[pac_idx]
+        dt = dist_table[pac_idx]
+        for i in range(n_g):
+            ti = timers[i]
+            gi = g_idxs[i]
+            if ti > 0:
+                d = dt[gi]
+                if d <= ti:
+                    val += scared_bonus_table[d]
+            else:
+                val += ap[gi]
+
+    return val
+
+
 def evaluate_state_breakdown(state: GameState) -> Dict[str, float]:
     """Return every additive term of Eval(s) so students can inspect how moves are scored."""
     if state.is_win():
@@ -321,30 +674,27 @@ def evaluate_state_breakdown(state: GameState) -> Dict[str, float]:
     if state.is_lose():
         return {"score": float(state.score), "terminal": -1000.0, "food_bonus": 0.0, "food_left_pen": 0.0, "capsule_pen": 0.0, "ghost_pen": 0.0, "total": float(state.score) - 1000.0}
 
-    px, py = state.pacman
+    geom = state._geom
     food_bonus = 0.0
     food_left_pen = 0.0
-    if state.food:
-        min_food = min(abs(px - fx) + abs(py - fy) for fx, fy in state.food)
-        food_bonus = 10.0 / (min_food + 1.0)
-        food_left_pen = -4.0 * len(state.food)
+    if state._food_mask:
+        food_bonus = _food_bonus_fast(geom.food_rings, state._pac_idx, state._food_mask)
+        food_left_pen = -4.0 * state._food_count
 
-    capsule_pen = -20.0 * len(state.capsules)
+    capsule_pen = -20.0 * state._cap_count
 
     ghost_pen = 0.0
-    for idx, (gx, gy) in enumerate(state.ghosts):
-        d = abs(px - gx) + abs(py - gy)
+    ap = geom.active_pen_table[state._pac_idx]
+    dt = geom.dist_table[state._pac_idx]
+    sb = geom.scared_bonus_table
+    for idx, g_idx in enumerate(state._ghost_idxs):
         timer = state.scared_timers[idx]
         if timer > 0:
+            d = dt[g_idx]
             if d <= timer:
-                ghost_pen += 25.0 / (d + 1.0)
+                ghost_pen += sb[d]
         else:
-            if d <= 1:
-                ghost_pen -= 250.0
-            elif d == 2:
-                ghost_pen -= 30.0
-            else:
-                ghost_pen -= 2.0 / (d + 1.0)
+            ghost_pen += ap[g_idx]
 
     total = float(state.score) + food_bonus + food_left_pen + capsule_pen + ghost_pen
     return {
@@ -360,38 +710,21 @@ def evaluate_state_breakdown(state: GameState) -> Dict[str, float]:
 
 def evaluate_state(state: GameState) -> float:
     """Fast static heuristic Eval(s) shared by both Standard Minimax and Alpha-Beta."""
-    if state.is_win():
-        return float(state.score) + 1000.0
-    if state.is_lose():
-        return float(state.score) - 1000.0
-
-    val = float(state.score)
-    px, py = state.pacman
-
-    if state.food:
-        min_food = min(abs(px - fx) + abs(py - fy) for fx, fy in state.food)
-        val += 10.0 / (min_food + 1.0)
-        val -= 4.0 * len(state.food)
-
-    if state.capsules:
-        val -= 20.0 * len(state.capsules)
-
-    timers = state.scared_timers
-    for idx, (gx, gy) in enumerate(state.ghosts):
-        d = abs(px - gx) + abs(py - gy)
-        timer = timers[idx]
-        if timer > 0:
-            if d <= timer:
-                val += 25.0 / (d + 1.0)
-        else:
-            if d <= 1:
-                val -= 250.0
-            elif d == 2:
-                val -= 30.0
-            else:
-                val -= 2.0 / (d + 1.0)
-
-    return val
+    geom = state._geom
+    return _eval_fast(
+        geom.food_rings,
+        geom.dist_table,
+        geom.active_pen_table,
+        geom.scared_bonus_table,
+        state._pac_idx,
+        state._ghost_idxs,
+        state.scared_timers,
+        state._food_mask,
+        state._food_count,
+        state._cap_count,
+        state.score,
+        state.caught,
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -399,6 +732,136 @@ def evaluate_state(state: GameState) -> float:
 # ----------------------------------------------------------------------------
 class SearchTimeout(Exception):
     pass
+
+
+def _step_pac_prim(
+    new_pac: int,
+    g_idxs: Tuple[int, ...],
+    spawn_idxs: Tuple[int, ...],
+    timers: Tuple[int, ...],
+    full_scared: Tuple[int, ...],
+    food_mask: int,
+    food_cnt: int,
+    cap_mask: int,
+    cap_cnt: int,
+    score: int,
+) -> Tuple[int, Tuple[int, ...], Tuple[int, ...], int, int, int, int, int, bool]:
+    ns = score - 1
+    caught = False
+    n_g = len(g_idxs)
+
+    if n_g == 2:
+        g0, g1 = g_idxs
+        t0, t1 = timers
+        if g0 == new_pac:
+            if t0 == 0:
+                caught = True
+                ns -= 500
+            else:
+                ns += 200
+                g0 = spawn_idxs[0]
+                t0 = 0
+        if (not caught) and g1 == new_pac:
+            if t1 == 0:
+                caught = True
+                ns -= 500
+            else:
+                ns += 200
+                g1 = spawn_idxs[1]
+                t1 = 0
+        ng_idxs = (g0, g1) if (g0 != g_idxs[0] or g1 != g_idxs[1]) else g_idxs
+        ntimers = (t0, t1) if (t0 != timers[0] or t1 != timers[1]) else timers
+    elif n_g == 1:
+        g0 = g_idxs[0]
+        t0 = timers[0]
+        if g0 == new_pac:
+            if t0 == 0:
+                caught = True
+                ns -= 500
+                ng_idxs = g_idxs
+                ntimers = timers
+            else:
+                ns += 200
+                ng_idxs = (spawn_idxs[0],)
+                ntimers = (0,)
+        else:
+            ng_idxs = g_idxs
+            ntimers = timers
+    else:
+        g_mut = None
+        t_mut = None
+        for idx in range(n_g):
+            if g_idxs[idx] == new_pac:
+                if timers[idx] == 0:
+                    caught = True
+                    ns -= 500
+                    break
+                else:
+                    ns += 200
+                    if g_mut is None:
+                        g_mut = list(g_idxs)
+                        t_mut = list(timers)
+                    g_mut[idx] = spawn_idxs[idx]
+                    t_mut[idx] = 0
+        ng_idxs = tuple(g_mut) if g_mut is not None else g_idxs
+        ntimers = tuple(t_mut) if t_mut is not None else timers
+
+    nfm = food_mask
+    nfc = food_cnt
+    ncm = cap_mask
+    ncc = cap_cnt
+    if not caught:
+        bit = 1 << new_pac
+        if nfm & bit:
+            nfm ^= bit
+            nfc -= 1
+            ns += 10
+            if nfc == 0:
+                ns += 500
+        if ncm & bit:
+            ncm ^= bit
+            ncc -= 1
+            ntimers = full_scared
+
+    return new_pac, ng_idxs, ntimers, nfm, nfc, ncm, ncc, ns, caught
+
+
+def _step_ghost_prim(
+    g_i: int,
+    new_g: int,
+    pac_idx: int,
+    g_idxs: Tuple[int, ...],
+    spawn_idxs: Tuple[int, ...],
+    timers: Tuple[int, ...],
+    score: int,
+) -> Tuple[Tuple[int, ...], Tuple[int, ...], int, bool]:
+    t_old = timers[g_i]
+    was_scared = t_old > 0
+    nt = t_old - 1 if was_scared else 0
+    ns = score
+    caught = False
+    if new_g == pac_idx:
+        if was_scared:
+            ns += 200
+            new_g = spawn_idxs[g_i]
+            nt = 0
+        else:
+            caught = True
+            ns -= 500
+
+    n_g = len(g_idxs)
+    if n_g == 2:
+        if g_i == 0:
+            return (new_g, g_idxs[1]), (nt, timers[1]), ns, caught
+        return (g_idxs[0], new_g), (timers[0], nt), ns, caught
+    if n_g == 1:
+        return (new_g,), (nt,), ns, caught
+    return (
+        g_idxs[:g_i] + (new_g,) + g_idxs[g_i + 1 :],
+        timers[:g_i] + (nt,) + timers[g_i + 1 :],
+        ns,
+        caught,
+    )
 
 
 class MinimaxAgent:
@@ -412,18 +875,114 @@ class MinimaxAgent:
     def get_action(self, state: GameState, deadline: Optional[float] = None) -> Tuple[str, float, int]:
         self.nodes_expanded = 0
         self.last_action_values = {}
-        best_action = state.legal_actions(0)[0]
-        best_val = -math.inf
+        geom = state._geom
+        pac_moves = geom.pac_moves
+        pac_next_idxs = geom.pac_next_idxs
+        ghost_next_idxs = geom.ghost_next_idxs
+        food_rings = geom.food_rings
+        dist_table = geom.dist_table
+        active_pen = geom.active_pen_table
+        scared_bonus = geom.scared_bonus_table
+        spawn_idxs = state._spawn_idxs
+        n_ghosts = len(state._ghost_idxs)
+        n_agents = 1 + n_ghosts
+        full_scared = (SCARED_TIME,) * n_ghosts
+        has_deadline = deadline is not None
+        perf = time.perf_counter
+        eval_fast = _eval_fast
+        step_pac = _step_pac_prim
+        step_ghost = _step_ghost_prim
+        inf = math.inf
 
-        for action in state.legal_actions(0):
-            if deadline and time.perf_counter() >= deadline:
+        root_moves = pac_moves[state._pac_idx]
+        best_action = root_moves[0][0]
+        best_val = -inf
+        nodes = 0
+
+        def search(
+            pac_idx: int,
+            g_idxs: Tuple[int, ...],
+            timers: Tuple[int, ...],
+            food_mask: int,
+            food_cnt: int,
+            cap_mask: int,
+            cap_cnt: int,
+            score: int,
+            caught: bool,
+            agent_index: int,
+            depth_left: int,
+        ) -> float:
+            nonlocal nodes
+            nodes += 1
+            if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
                 raise SearchTimeout()
-            succ = state.generate_successor(0, action)
-            val = self._value(succ, agent_index=1 % state.num_agents(), depth_left=self.depth, deadline=deadline)
-            self.last_action_values[action] = val
-            if val > best_val:
-                best_val = val
-                best_action = action
+
+            if caught or food_cnt == 0 or depth_left == 0:
+                return eval_fast(
+                    food_rings, dist_table, active_pen, scared_bonus,
+                    pac_idx, g_idxs, timers, food_mask, food_cnt, cap_cnt, score, caught,
+                )
+
+            next_agent = agent_index + 1
+            if next_agent == n_agents:
+                next_agent = 0
+                next_depth = depth_left - 1
+            else:
+                next_depth = depth_left
+
+            if agent_index == 0:
+                v = -inf
+                for npac in pac_next_idxs[pac_idx]:
+                    p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                        npac, g_idxs, spawn_idxs, timers, full_scared,
+                        food_mask, food_cnt, cap_mask, cap_cnt, score,
+                    )
+                    cv = search(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth)
+                    if cv > v:
+                        v = cv
+                return v
+            else:
+                g_i = agent_index - 1
+                v = inf
+                if next_depth == 0:
+                    # Inline leaf evaluation on last ghost at bottom ply (identical node count & value)
+                    f_bonus = _food_bonus_fast(food_rings, pac_idx, food_mask) if food_mask else 0.0
+                    for ng in ghost_next_idxs[g_idxs[g_i]]:
+                        nodes += 1
+                        if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
+                            raise SearchTimeout()
+                        g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
+                        cv = eval_fast(
+                            food_rings, dist_table, active_pen, scared_bonus,
+                            pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
+                        )
+                        if cv < v:
+                            v = cv
+                    return v
+                for ng in ghost_next_idxs[g_idxs[g_i]]:
+                    g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
+                    cv = search(pac_idx, g2, t2, food_mask, food_cnt, cap_mask, cap_cnt, s2, c2, next_agent, next_depth)
+                    if cv < v:
+                        v = cv
+                return v
+
+        first_next_agent = 1 % n_agents
+        first_depth = self.depth - 1 if first_next_agent == 0 else self.depth
+        try:
+            for action, npac in root_moves:
+                if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout()
+                p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                    npac, state._ghost_idxs, spawn_idxs, state.scared_timers, full_scared,
+                    state._food_mask, state._food_count, state._cap_mask, state._cap_count, state.score,
+                )
+                val = search(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, first_next_agent, first_depth)
+                self.last_action_values[action] = val
+                if val > best_val:
+                    best_val = val
+                    best_action = action
+        finally:
+            self.nodes_expanded = nodes
 
         return best_action, best_val, self.nodes_expanded
 
@@ -455,6 +1014,9 @@ class MinimaxAgent:
 # ----------------------------------------------------------------------------
 # 5. SYSTEM B: MULTI-AGENT ALPHA-BETA PRUNING AGENT
 # ----------------------------------------------------------------------------
+_KEY0 = itemgetter(0)
+
+
 class AlphaBetaAgent:
     """System B: Multi-agent depth-limited Minimax with Alpha-Beta Pruning."""
 
@@ -478,6 +1040,276 @@ class AlphaBetaAgent:
         trace_log: Optional[List[str]] = None,
         trace_max_lines: int = 65,
     ) -> Tuple[str, float, int]:
+        if trace_log is not None:
+            return self._get_action_traced(state, deadline, trace_log, trace_max_lines)
+
+        self.nodes_expanded = 0
+        self.cutoffs = 0
+        geom = state._geom
+        pac_moves = geom.pac_moves
+        pac_next_idxs = geom.pac_next_idxs
+        ghost_next_idxs = geom.ghost_next_idxs
+        food_rings = geom.food_rings
+        dist_table = geom.dist_table
+        active_pen = geom.active_pen_table
+        scared_bonus = geom.scared_bonus_table
+        spawn_idxs = state._spawn_idxs
+        n_ghosts = len(state._ghost_idxs)
+        n_agents = 1 + n_ghosts
+        full_scared = (SCARED_TIME,) * n_ghosts
+        has_deadline = deadline is not None
+        ordering = self.move_ordering
+        perf = time.perf_counter
+        eval_fast = _eval_fast
+        step_pac = _step_pac_prim
+        step_ghost = _step_ghost_prim
+        key0 = _KEY0
+        inf = math.inf
+
+        root_moves = pac_moves[state._pac_idx]
+        best_action = root_moves[0][0]
+        best_val = -inf
+        alpha = -inf
+        beta = inf
+        nodes = 0
+        cutoffs = 0
+
+        if not ordering:
+            def search_ab(
+                pac_idx: int,
+                g_idxs: Tuple[int, ...],
+                timers: Tuple[int, ...],
+                food_mask: int,
+                food_cnt: int,
+                cap_mask: int,
+                cap_cnt: int,
+                score: int,
+                caught: bool,
+                agent_index: int,
+                depth_left: int,
+                a: float,
+                b: float,
+            ) -> float:
+                nonlocal nodes, cutoffs
+                nodes += 1
+                if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout()
+
+                if caught or food_cnt == 0 or depth_left == 0:
+                    return eval_fast(
+                        food_rings, dist_table, active_pen, scared_bonus,
+                        pac_idx, g_idxs, timers, food_mask, food_cnt, cap_cnt, score, caught,
+                    )
+
+                next_agent = agent_index + 1
+                if next_agent == n_agents:
+                    next_agent = 0
+                    next_depth = depth_left - 1
+                else:
+                    next_depth = depth_left
+
+                if agent_index == 0:
+                    v = -inf
+                    for npac in pac_next_idxs[pac_idx]:
+                        p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                            npac, g_idxs, spawn_idxs, timers, full_scared,
+                            food_mask, food_cnt, cap_mask, cap_cnt, score,
+                        )
+                        cv = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth, a, b)
+                        if cv > v:
+                            v = cv
+                        if v >= b:
+                            cutoffs += 1
+                            return v
+                        if v > a:
+                            a = v
+                    return v
+                else:
+                    g_i = agent_index - 1
+                    v = inf
+                    if next_depth == 0:
+                        f_bonus = _food_bonus_fast(food_rings, pac_idx, food_mask) if food_mask else 0.0
+                        for ng in ghost_next_idxs[g_idxs[g_i]]:
+                            nodes += 1
+                            if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
+                                raise SearchTimeout()
+                            g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
+                            cv = eval_fast(
+                                food_rings, dist_table, active_pen, scared_bonus,
+                                pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
+                            )
+                            if cv < v:
+                                v = cv
+                            if v <= a:
+                                cutoffs += 1
+                                return v
+                            if v < b:
+                                b = v
+                        return v
+                    for ng in ghost_next_idxs[g_idxs[g_i]]:
+                        g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
+                        cv = search_ab(pac_idx, g2, t2, food_mask, food_cnt, cap_mask, cap_cnt, s2, c2, next_agent, next_depth, a, b)
+                        if cv < v:
+                            v = cv
+                        if v <= a:
+                            cutoffs += 1
+                            return v
+                        if v < b:
+                            b = v
+                    return v
+        else:
+            def search_ab(
+                pac_idx: int,
+                g_idxs: Tuple[int, ...],
+                timers: Tuple[int, ...],
+                food_mask: int,
+                food_cnt: int,
+                cap_mask: int,
+                cap_cnt: int,
+                score: int,
+                caught: bool,
+                agent_index: int,
+                depth_left: int,
+                a: float,
+                b: float,
+            ) -> float:
+                nonlocal nodes, cutoffs
+                nodes += 1
+                if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout()
+
+                if caught or food_cnt == 0 or depth_left == 0:
+                    return eval_fast(
+                        food_rings, dist_table, active_pen, scared_bonus,
+                        pac_idx, g_idxs, timers, food_mask, food_cnt, cap_cnt, score, caught,
+                    )
+
+                next_agent = agent_index + 1
+                if next_agent == n_agents:
+                    next_agent = 0
+                    next_depth = depth_left - 1
+                else:
+                    next_depth = depth_left
+
+                if agent_index == 0:
+                    children = []
+                    for npac in pac_next_idxs[pac_idx]:
+                        p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                            npac, g_idxs, spawn_idxs, timers, full_scared,
+                            food_mask, food_cnt, cap_mask, cap_cnt, score,
+                        )
+                        ev = eval_fast(
+                            food_rings, dist_table, active_pen, scared_bonus,
+                            p2, g2, t2, fm2, fc2, cc2, s2, c2,
+                        )
+                        children.append((ev, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2))
+                    if len(children) > 1:
+                        children.sort(key=key0, reverse=True)
+                    v = -inf
+                    for _, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 in children:
+                        cv = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth, a, b)
+                        if cv > v:
+                            v = cv
+                        if v >= b:
+                            cutoffs += 1
+                            return v
+                        if v > a:
+                            a = v
+                    return v
+                else:
+                    g_i = agent_index - 1
+                    f_bonus = _food_bonus_fast(food_rings, pac_idx, food_mask) if food_mask else 0.0
+                    g_moves = ghost_next_idxs[g_idxs[g_i]]
+                    if next_depth == 0:
+                        # Last ghost at bottom ply: children's Eval(s) ARE their exact leaf values
+                        evs = []
+                        for ng in g_moves:
+                            g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
+                            evs.append(
+                                eval_fast(
+                                    food_rings, dist_table, active_pen, scared_bonus,
+                                    pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
+                                )
+                            )
+                        if len(evs) > 1:
+                            evs.sort()
+                        v = inf
+                        for cv in evs:
+                            nodes += 1
+                            if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
+                                raise SearchTimeout()
+                            if cv < v:
+                                v = cv
+                            if v <= a:
+                                cutoffs += 1
+                                return v
+                            if v < b:
+                                b = v
+                        return v
+
+                    children_g = []
+                    for ng in g_moves:
+                        g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
+                        ev = eval_fast(
+                            food_rings, dist_table, active_pen, scared_bonus,
+                            pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
+                        )
+                        children_g.append((ev, g2, t2, s2, c2))
+                    if len(children_g) > 1:
+                        children_g.sort(key=key0)
+                    v = inf
+                    for _, g2, t2, s2, c2 in children_g:
+                        cv = search_ab(pac_idx, g2, t2, food_mask, food_cnt, cap_mask, cap_cnt, s2, c2, next_agent, next_depth, a, b)
+                        if cv < v:
+                            v = cv
+                        if v <= a:
+                            cutoffs += 1
+                            return v
+                        if v < b:
+                            b = v
+                    return v
+
+        first_next_agent = 1 % n_agents
+        first_depth = self.depth - 1 if first_next_agent == 0 else self.depth
+
+        root_children = []
+        for action, npac in root_moves:
+            p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                npac, state._ghost_idxs, spawn_idxs, state.scared_timers, full_scared,
+                state._food_mask, state._food_count, state._cap_mask, state._cap_count, state.score,
+            )
+            ev = (
+                eval_fast(food_rings, dist_table, active_pen, scared_bonus, p2, g2, t2, fm2, fc2, cc2, s2, c2)
+                if ordering
+                else 0.0
+            )
+            root_children.append((ev, action, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2))
+        if ordering and len(root_children) > 1:
+            root_children.sort(key=key0, reverse=True)
+
+        try:
+            for _, action, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 in root_children:
+                if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout()
+                val = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, first_next_agent, first_depth, alpha, beta)
+                if val > best_val:
+                    best_val = val
+                    best_action = action
+                if best_val > alpha:
+                    alpha = best_val
+        finally:
+            self.nodes_expanded = nodes
+            self.cutoffs = cutoffs
+
+        return best_action, best_val, self.nodes_expanded
+
+    def _get_action_traced(
+        self,
+        state: GameState,
+        deadline: Optional[float],
+        trace_log: List[str],
+        trace_max_lines: int,
+    ) -> Tuple[str, float, int]:
         self.nodes_expanded = 0
         self.cutoffs = 0
         alpha = -math.inf
@@ -485,13 +1317,12 @@ class AlphaBetaAgent:
         best_action = state.legal_actions(0)[0]
         best_val = -math.inf
 
-        if trace_log is not None:
-            trace_log.append(f"ROOT MAX (Pac-Man at {state.pacman}) | start alpha=-inf, beta=+inf, depth={self.depth}")
+        trace_log.append(f"ROOT MAX (Pac-Man at {state.pacman}) | start alpha=-inf, beta=+inf, depth={self.depth}")
 
         for action, succ in self._ordered_actions(state, 0):
             if deadline and time.perf_counter() >= deadline:
                 raise SearchTimeout()
-            if trace_log is not None and len(trace_log) < trace_max_lines:
+            if len(trace_log) < trace_max_lines:
                 trace_log.append(f"  -> Pac-Man tries {action} (pass alpha={alpha:.1f}, beta={beta:.1f})")
             val = self._value(
                 succ,
@@ -508,7 +1339,7 @@ class AlphaBetaAgent:
                 best_val = val
                 best_action = action
             alpha = max(alpha, best_val)
-            if trace_log is not None and len(trace_log) < trace_max_lines:
+            if len(trace_log) < trace_max_lines:
                 trace_log.append(f"  <- Branch {action} returned {val:.1f} | ROOT alpha updated to {alpha:.1f}")
 
         return best_action, best_val, self.nodes_expanded
@@ -534,7 +1365,6 @@ class AlphaBetaAgent:
 
         next_agent = (agent_index + 1) % state.num_agents()
         next_depth = depth_left - 1 if next_agent == 0 else depth_left
-        pad = "  " * indent
 
         if agent_index == 0:
             v = -math.inf
@@ -545,7 +1375,7 @@ class AlphaBetaAgent:
                     self.cutoffs += 1
                     if trace_log is not None and len(trace_log) < trace_max_lines:
                         skipped = len(children) - idx - 1
-                        trace_log.append(f"{pad}[BETA CUTOFF at MAX] after {act}: v={v:.1f} >= beta={beta:.1f} (pruned {skipped} sibling(s))")
+                        trace_log.append(f"{'  ' * indent}[BETA CUTOFF at MAX] after {act}: v={v:.1f} >= beta={beta:.1f} (pruned {skipped} sibling(s))")
                     return v
                 alpha = max(alpha, v)
             return v
@@ -558,7 +1388,7 @@ class AlphaBetaAgent:
                     self.cutoffs += 1
                     if trace_log is not None and len(trace_log) < trace_max_lines:
                         skipped = len(children) - idx - 1
-                        trace_log.append(f"{pad}[ALPHA CUTOFF at Ghost {agent_index} MIN] after {act}: v={v:.1f} <= alpha={alpha:.1f} (pruned {skipped} sibling(s))")
+                        trace_log.append(f"{'  ' * indent}[ALPHA CUTOFF at Ghost {agent_index} MIN] after {act}: v={v:.1f} <= alpha={alpha:.1f} (pruned {skipped} sibling(s))")
                     return v
                 beta = min(beta, v)
             return v
