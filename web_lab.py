@@ -1354,6 +1354,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Pac-Man Adversarial Search - Minimax vs. Alpha-Beta</title>
+<link rel="icon" href="data:,">
 <style>
   /* Clean ~2020 Microsoft Engineering UI (Segoe UI, sharp 0-2px edges, 1px hairline borders, zero shadows/Material) */
   :root {
@@ -1564,6 +1565,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     min-width: 280px;
     max-width: 560px;
     flex: 1;
+  }
+  .cfg-line {
+    width: 100%;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-secondary);
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    padding: 4px 8px;
+    text-align: left;
+    line-height: 1.4;
+    word-break: break-word;
   }
 
   /* Architectural Panels (Flat, Crisp 1px Border, 0px Corners) */
@@ -1915,6 +1928,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="section-body canvas-box">
           <canvas class="maze" id="canvas-play" width="400" height="280"></canvas>
+          <div class="cfg-line" id="play-cfg-line">Config: idle (select settings and click Run Simulation or Load a preset)</div>
           <input type="range" class="scrubber" id="play-scrubber" min="0" max="0" value="0">
           <div class="playback">
             <button class="btn sm" id="play-prev">Prev</button>
@@ -2096,6 +2110,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="section-body canvas-box">
           <canvas class="maze" id="canvas-par-mm" width="380" height="250"></canvas>
+          <div class="cfg-line" id="par-mm-cfg">Config: idle</div>
           <div class="par-mini-stats">
             <div class="stat-cell"><div class="k">Outcome</div><div class="v" id="par-mm-out">-</div></div>
             <div class="stat-cell"><div class="k">Score</div><div class="v" id="par-mm-score">0</div></div>
@@ -2116,6 +2131,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="section-body canvas-box">
           <canvas class="maze" id="canvas-par-ab" width="380" height="250"></canvas>
+          <div class="cfg-line" id="par-ab-cfg">Config: idle</div>
           <div class="par-mini-stats">
             <div class="stat-cell"><div class="k">Outcome</div><div class="v" id="par-ab-out">-</div></div>
             <div class="stat-cell"><div class="k">Score</div><div class="v" id="par-ab-score">0</div></div>
@@ -2136,6 +2152,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="section-body canvas-box">
           <canvas class="maze" id="canvas-par-ao" width="380" height="250"></canvas>
+          <div class="cfg-line" id="par-ao-cfg">Config: idle</div>
           <div class="par-mini-stats">
             <div class="stat-cell"><div class="k">Outcome</div><div class="v" id="par-ao-out">-</div></div>
             <div class="stat-cell"><div class="k">Score</div><div class="v" id="par-ao-score">0</div></div>
@@ -3082,6 +3099,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       pbadge.textContent = "LIVE RUN";
     }
 
+    const playYbwc = pm && pm.config ? !!pm.config.parallel_ab : $("play-ybwc").checked;
+    const playMax = pm && pm.config && pm.config.max_steps ? pm.config.max_steps : $("play-steps").value;
+    const playSrc = (pm && pm.from_preset) ? "CACHED PRESET" : `LIVE (${s.total_ms} ms)`;
+    const playExec = s.agent === "minimax"
+      ? `${s.workers_used || 1}-core MM`
+      : `${s.agent === "alphabeta_ordered" ? "Ord+" : ""}${playYbwc ? "YBWC" : "Seq"}`;
+    $("play-cfg-line").textContent = `${s.maze} | d=${s.depth} | ${s.ghost_policy} | seed=${s.seed} | max=${playMax} | ${playExec} | ${playSrc}`;
+
     renderPlayFrame(0);
     const outLabel = s.cancelled ? "CANCELLED" : (s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")));
     const srcTag = (pm && pm.from_preset) ? " [Preset]" : "";
@@ -3349,6 +3374,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       pbadge.className = "tag";
       pbadge.textContent = "LIVE RUN";
     }
+
+    const toTxt = cfg.timeout_sec === 0 ? "No Limit" : `${cfg.timeout_sec}s`;
+    const cpusTxt = cfg.cpu_count ? `${cfg.cpu_count}c` : "";
+    const srcTxt = (pm && pm.from_preset)
+      ? `CACHED (orig ${(cfg.wall_ms / 1000).toFixed(2)}s)`
+      : `LIVE (${(cfg.wall_ms / 1000).toFixed(2)}s)`;
+    const baseCfg = `${cfg.maze} | d=${cfg.depth} | ${cfg.ghost_policy} | seed=${cfg.seed} | max=${cfg.max_steps} | to=${toTxt}`;
+    $("par-mm-cfg").textContent = `${baseCfg} | ${sMM.workers_used || 1}c MM | ${srcTxt}`;
+    $("par-ab-cfg").textContent = `${baseCfg} | ${cfg.parallel_ab ? `YBWC(${cpusTxt})` : "Seq AB"} | ${srcTxt}`;
+    $("par-ao-cfg").textContent = `${baseCfg} | Ord+${cfg.parallel_ab ? `YBWC(${cpusTxt})` : "Seq"} | ${srcTxt}`;
 
     const abCutStr = cmp.ab_def_node_cut_pct !== null ? `-${cmp.ab_def_node_cut_pct}%` : "N/A (MM timeout)";
     const aoCutStr = cmp.ab_ord_node_cut_pct !== null ? `-${cmp.ab_ord_node_cut_pct}%` : "N/A (MM timeout)";
