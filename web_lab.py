@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -92,6 +93,38 @@ def advance_to_offset(maze_name: str, step_offset: int, ghost_policy: str, seed:
 # ----------------------------------------------------------------------------
 # 2. STRUCTURED API RUNNERS (Calling Live pacman_sim.py Algorithms)
 # ----------------------------------------------------------------------------
+_CANCEL_LOCK = threading.Lock()
+_ACTIVE_CANCELS: Dict[str, threading.Event] = {}
+
+
+def _register_cancel(run_id: Optional[str]) -> Tuple[Optional[str], threading.Event]:
+    ev = threading.Event()
+    if run_id:
+        with _CANCEL_LOCK:
+            _ACTIVE_CANCELS[run_id] = ev
+    return run_id, ev
+
+
+def _unregister_cancel(run_id: Optional[str]) -> None:
+    if run_id:
+        with _CANCEL_LOCK:
+            _ACTIVE_CANCELS.pop(run_id, None)
+
+
+def api_cancel(params: Dict[str, Any]) -> Dict[str, Any]:
+    run_id = params.get("run_id")
+    count = 0
+    with _CANCEL_LOCK:
+        if run_id and run_id in _ACTIVE_CANCELS:
+            _ACTIVE_CANCELS[run_id].set()
+            count = 1
+        elif not run_id:
+            for ev in _ACTIVE_CANCELS.values():
+                ev.set()
+                count += 1
+    return {"cancelled": True, "signaled": count}
+
+
 def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     maze_name = params.get("maze", "smallClassic")
     if maze_name not in sim.MAZES:
@@ -109,19 +142,32 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "chasing"
     seed = int(params.get("seed", 42))
-    max_steps = max(1, min(int(params.get("max_steps", 80)), 150))
-    move_timeout_sec = float(params.get("_move_timeout_sec", 4.0))
-    episode_budget_sec = float(params.get("_episode_budget_sec", 12.0))
+    max_steps = max(1, min(int(params.get("max_steps", 80)), 500))
+    timeout_sec = float(params.get("timeout_sec", 30.0))
+    multi_core = bool(params.get("multi_core", True))
+    parallel_ab = bool(params.get("parallel_ab", False))
+    use_pool_for_seq = bool(params.get("_use_pool_for_seq", False))
+
+    ext_cancel = params.get("_cancel_event")
+    owned_run_id: Optional[str] = None
+    if ext_cancel is not None:
+        cancel_event = ext_cancel
+    else:
+        owned_run_id, cancel_event = _register_cancel(params.get("run_id"))
 
     rng = random.Random(seed)
     state = sim.load_maze(maze_name)
+    n_ghosts = len(state.ghosts)
 
     if agent_kind == "minimax":
-        agent = sim.MinimaxAgent(depth=depth)
+        workers = sim.CPU_COUNT if multi_core else 1
+        agent: Any = sim.MinimaxAgent(depth=depth, workers=workers)
     elif agent_kind == "alphabeta":
-        agent = sim.AlphaBetaAgent(depth=depth, move_ordering=False)
+        workers = sim.CPU_COUNT if parallel_ab else 1
+        agent = sim.AlphaBetaAgent(depth=depth, move_ordering=False, workers=workers)
     else:
-        agent = sim.AlphaBetaAgent(depth=depth, move_ordering=True)
+        workers = sim.CPU_COUNT if parallel_ab else 1
+        agent = sim.AlphaBetaAgent(depth=depth, move_ordering=True, workers=workers)
 
     frames: List[Dict[str, Any]] = [
         {
@@ -143,76 +189,107 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     total_cutoffs = 0
     moves_made = 0
     timed_out = False
-    episode_deadline = time.perf_counter() + episode_budget_sec
+    cancelled = False
+    episode_deadline = (time.perf_counter() + timeout_sec) if timeout_sec > 0.0 else None
+    dispatch_seq_in_pool = (
+        use_pool_for_seq
+        and workers == 1
+        and sim.CPU_COUNT > 1
+        and ((n_ghosts >= 2 and depth >= 3) or (n_ghosts == 1 and depth >= 5))
+    )
 
-    while not state.is_terminal() and moves_made < max_steps:
-        prev_score = state.score
-        prev_food = len(state.food)
-        prev_caps = len(state.capsules)
+    try:
+        while not state.is_terminal() and moves_made < max_steps:
+            if cancel_event.is_set():
+                cancelled = True
+                reason = f"{agent_kind} cancelled by user after Step {moves_made}."
+                warning = f"{warning} {reason}".strip() if warning else reason
+                break
 
-        t0 = time.perf_counter()
-        move_deadline = min(t0 + move_timeout_sec, episode_deadline)
-        try:
-            action, root_val, nodes = agent.get_action(state, deadline=move_deadline)
-        except sim.SearchTimeout:
+            prev_score = state.score
+            prev_food = len(state.food)
+            prev_caps = len(state.capsules)
+
+            t0 = time.perf_counter()
+            try:
+                if dispatch_seq_in_pool:
+                    action, root_val, nodes, cutoffs = sim.run_single_move_in_pool(
+                        agent_kind, depth, state, deadline=episode_deadline, cancel_event=cancel_event,
+                    )
+                else:
+                    action, root_val, nodes = agent.get_action(
+                        state, deadline=episode_deadline, cancel_event=cancel_event,
+                    )
+                    cutoffs = getattr(agent, "cutoffs", 0)
+            except sim.SearchCancelled as exc:
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                total_nodes += exc.nodes or getattr(agent, "nodes_expanded", 0)
+                total_ms += dt_ms
+                total_cutoffs += exc.cutoffs or getattr(agent, "cutoffs", 0)
+                cancelled = True
+                reason = f"{agent_kind} cancelled by user at Step {moves_made + 1}."
+                warning = f"{warning} {reason}".strip() if warning else reason
+                break
+            except sim.SearchTimeout as exc:
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                total_nodes += exc.nodes or getattr(agent, "nodes_expanded", 0)
+                total_ms += dt_ms
+                total_cutoffs += exc.cutoffs or getattr(agent, "cutoffs", 0)
+                timed_out = True
+                reason = (
+                    f"{agent_kind} hit {timeout_sec:.0f}s timeout at Step {moves_made + 1} "
+                    f"(depth {depth}, {maze_name})."
+                )
+                warning = f"{warning} {reason}".strip() if warning else reason
+                break
             dt_ms = (time.perf_counter() - t0) * 1000.0
-            total_nodes += getattr(agent, "nodes_expanded", 0)
+
+            total_nodes += nodes
             total_ms += dt_ms
-            total_cutoffs += getattr(agent, "cutoffs", 0)
-            timed_out = True
-            reason = (
-                f"{agent_kind} hit safety timeout ({move_timeout_sec:.1f}s/move or {episode_budget_sec:.0f}s run guard) "
-                f"at Step {moves_made + 1} (depth {depth}, {maze_name})."
+            total_cutoffs += cutoffs
+            moves_made += 1
+
+            state = state.generate_successor(0, action)
+            ate_dot = len(state.food) < prev_food
+            ate_cap = len(state.capsules) < prev_caps
+            if not state.is_terminal():
+                for g in range(1, state.num_agents()):
+                    state = state.generate_successor(g, sim.ghost_action(state, g, ghost_policy, rng))
+                    if state.is_terminal():
+                        break
+
+            delta = state.score - prev_score
+            if state.is_win():
+                ev = "WIN! Maze cleared (+500 bonus)"
+            elif state.is_lose():
+                ev = "CAUGHT by active ghost (-500 penalty)"
+            elif delta >= 190:
+                ev = f"Ate scared ghost (+200){' + dot' if ate_dot else ''}"
+            elif ate_cap:
+                ev = f"Ate power capsule! Ghosts scared ({sim.SCARED_TIME} turns)"
+            elif ate_dot:
+                ev = "Ate food dot (+10, -1 step)"
+            elif action == "Stop":
+                ev = "Held position: Stop (-1 step)"
+            else:
+                ev = "Moved (-1 step)"
+
+            frames.append(
+                {
+                    "step": moves_made,
+                    "action": action,
+                    "value": round(float(root_val), 2),
+                    "nodes": nodes,
+                    "ms": round(dt_ms, 3),
+                    "cutoffs": cutoffs,
+                    "delta_score": delta,
+                    "event": ev,
+                    "eval_breakdown": sim.evaluate_state_breakdown(state),
+                    "state": state_to_dict(state),
+                }
             )
-            warning = f"{warning} {reason}".strip() if warning else reason
-            break
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        cutoffs = getattr(agent, "cutoffs", 0)
-
-        total_nodes += nodes
-        total_ms += dt_ms
-        total_cutoffs += cutoffs
-        moves_made += 1
-
-        state = state.generate_successor(0, action)
-        ate_dot = len(state.food) < prev_food
-        ate_cap = len(state.capsules) < prev_caps
-        if not state.is_terminal():
-            for g in range(1, state.num_agents()):
-                state = state.generate_successor(g, sim.ghost_action(state, g, ghost_policy, rng))
-                if state.is_terminal():
-                    break
-
-        delta = state.score - prev_score
-        if state.is_win():
-            ev = "WIN! Maze cleared (+500 bonus)"
-        elif state.is_lose():
-            ev = "CAUGHT by active ghost (-500 penalty)"
-        elif delta >= 190:
-            ev = f"Ate scared ghost (+200){' + dot' if ate_dot else ''}"
-        elif ate_cap:
-            ev = f"Ate power capsule! Ghosts scared ({sim.SCARED_TIME} turns)"
-        elif ate_dot:
-            ev = "Ate food dot (+10, -1 step)"
-        elif action == "Stop":
-            ev = "Held position: Stop (-1 step)"
-        else:
-            ev = "Moved (-1 step)"
-
-        frames.append(
-            {
-                "step": moves_made,
-                "action": action,
-                "value": round(float(root_val), 2),
-                "nodes": nodes,
-                "ms": round(dt_ms, 3),
-                "cutoffs": cutoffs,
-                "delta_score": delta,
-                "event": ev,
-                "eval_breakdown": sim.evaluate_state_breakdown(state),
-                "state": state_to_dict(state),
-            }
-        )
+    finally:
+        _unregister_cancel(owned_run_id)
 
     summary = {
         "maze": maze_name,
@@ -223,6 +300,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         "won": state.is_win(),
         "caught": state.is_lose(),
         "timed_out": timed_out,
+        "cancelled": cancelled,
         "score": state.score,
         "steps": moves_made,
         "total_nodes": total_nodes,
@@ -230,6 +308,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         "avg_nodes_per_move": round(total_nodes / max(moves_made, 1), 1),
         "avg_ms_per_move": round(total_ms / max(moves_made, 1), 3),
         "total_ms": round(total_ms, 2),
+        "workers_used": workers if workers > 1 else (1 if not dispatch_seq_in_pool else 1),
         "warning": warning,
     }
     return {"summary": summary, "frames": frames}
@@ -237,7 +316,7 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
 
 def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     """Run System A (Minimax), System B1 (AB-Default), and System B2 (AB-Ordered)
-    simultaneously on identical maze, depth, ghost policy, seed, and step cap."""
+    concurrently across multiple CPU cores on identical starting state, depth, and seed."""
     maze_name = params.get("maze", "smallClassic")
     if maze_name not in sim.MAZES:
         maze_name = "smallClassic"
@@ -248,37 +327,53 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     if ghost_policy not in ("chasing", "random"):
         ghost_policy = "random"
     seed = int(params.get("seed", 42))
-    max_steps = max(1, min(int(params.get("max_steps", 80)), 150))
+    max_steps = max(1, min(int(params.get("max_steps", 80)), 500))
+    timeout_sec = float(params.get("timeout_sec", 30.0))
+    multi_core = bool(params.get("multi_core", True))
+    parallel_ab = bool(params.get("parallel_ab", False))
 
     warnings: List[str] = []
     if req_depth > max_allowed_depth:
         warnings.append(f"Clamped depth {req_depth} to {max_allowed_depth} on {maze_name} (2 ghosts = {max_allowed_depth * 3} plies).")
 
+    run_id, cancel_event = _register_cancel(params.get("run_id"))
     shared_cfg = {
         "maze": maze_name,
         "depth": depth,
         "ghosts": ghost_policy,
         "seed": seed,
         "max_steps": max_steps,
-        "_move_timeout_sec": 2.5,
-        "_episode_budget_sec": 8.0,
+        "timeout_sec": timeout_sec,
+        "multi_core": multi_core,
+        "parallel_ab": parallel_ab,
+        "_use_pool_for_seq": True,
+        "_cancel_event": cancel_event,
     }
+
+    t_wall0 = time.perf_counter()
     runs: Dict[str, Dict[str, Any]] = {}
-    for kind in ("minimax", "alphabeta", "alphabeta_ordered"):
-        run_data = api_play({**shared_cfg, "agent": kind})
-        cum = 0
-        for fr in run_data["frames"]:
-            cum += int(fr["nodes"])
-            fr["cum_nodes"] = cum
-        runs[kind] = run_data
-        if run_data["summary"].get("warning"):
-            warnings.append(run_data["summary"]["warning"])
+    kinds = ("minimax", "alphabeta", "alphabeta_ordered")
+    try:
+        with ThreadPoolExecutor(max_workers=3) as coord:
+            futs = {k: coord.submit(api_play, {**shared_cfg, "agent": k}) for k in kinds}
+            for k in kinds:
+                run_data = futs[k].result()
+                cum = 0
+                for fr in run_data["frames"]:
+                    cum += int(fr["nodes"])
+                    fr["cum_nodes"] = cum
+                runs[k] = run_data
+                if run_data["summary"].get("warning"):
+                    warnings.append(run_data["summary"]["warning"])
+    finally:
+        _unregister_cancel(run_id)
+    wall_ms = round((time.perf_counter() - t_wall0) * 1000.0, 1)
 
     s_mm = runs["minimax"]["summary"]
     s_ab = runs["alphabeta"]["summary"]
     s_ao = runs["alphabeta_ordered"]["summary"]
 
-    # Compare per-move averages if step counts differ due to safety timeout;
+    # Compare per-move averages if step counts differ due to timeout/cancel;
     # identical to total ratio whenever step counts match.
     if s_mm["steps"] == 0:
         ab_def_cut = None
@@ -301,7 +396,6 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             ab_ord_cut = None
             ab_ord_spd = None
 
-    # Check exact trajectory equivalence (and detect equal-value tie-break divergence if any)
     def _first_diff(frames_a: List[Dict[str, Any]], frames_b: List[Dict[str, Any]]) -> Optional[int]:
         limit = min(len(frames_a), len(frames_b))
         for i in range(1, limit):
@@ -313,6 +407,8 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     diff_ab_ord = _first_diff(runs["minimax"]["frames"], runs["alphabeta_ordered"]["frames"])
 
     def _outcome_tag(s: Dict[str, Any]) -> str:
+        if s.get("cancelled"):
+            return "CANCELLED"
         if s.get("timed_out"):
             return "TIMEOUT"
         return "WIN" if s["won"] else ("CAUGHT" if s["caught"] else "CAP")
@@ -328,6 +424,10 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             "ghost_policy": ghost_policy,
             "seed": seed,
             "max_steps": max_steps,
+            "timeout_sec": timeout_sec,
+            "parallel_ab": parallel_ab,
+            "wall_ms": wall_ms,
+            "cpu_count": sim.CPU_COUNT,
             "warning": warning,
         },
         "runs": runs,
@@ -337,6 +437,7 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             "ab_def_speedup": ab_def_spd,
             "ab_ord_speedup": ab_ord_spd,
             "any_timed_out": bool(s_mm["timed_out"] or s_ab["timed_out"] or s_ao["timed_out"]),
+            "any_cancelled": bool(s_mm["cancelled"] or s_ab["cancelled"] or s_ao["cancelled"]),
             "all_scores_equal": len(set(scores)) == 1,
             "all_outcomes_equal": len(set(outcomes)) == 1,
             "first_diff_ab_def": diff_ab_def,
@@ -870,6 +971,7 @@ def api_meta() -> Dict[str, Any]:
     ]
 
     return {
+        "cpu_count": sim.CPU_COUNT,
         "mazes": mazes_info,
         "results": results_data,
         "qa_bank": qa_list,
@@ -1356,7 +1458,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <h1>Pac-Man Adversarial Search</h1>
       <span>Standard Minimax vs. Alpha-Beta Pruning &bull; Local Python 3 Analyzer</span>
     </div>
-    <button class="btn sm" id="theme-btn">Dark Mode (VS 2019)</button>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span class="tag info" id="cpu-badge">Multi-Core</span>
+      <button class="btn sm" id="theme-btn">Dark Mode (VS 2019)</button>
+    </div>
   </div>
   <nav class="pivot-bar" role="tablist">
     <button class="tab-btn active" data-tab="play">Play &amp; Plot</button>
@@ -1399,8 +1504,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </select>
       </div>
       <div class="field"><label for="play-seed">Seed</label><input id="play-seed" type="number" value="42" style="width:72px"></div>
-      <div class="field"><label for="play-steps">Max Steps</label><input id="play-steps" type="number" min="5" max="150" value="80" style="width:78px"></div>
+      <div class="field"><label for="play-steps">Max Steps</label><input id="play-steps" type="number" min="5" max="500" value="80" style="width:78px"></div>
+      <div class="field">
+        <label for="play-timeout">Timeout</label>
+        <select id="play-timeout" style="width:94px">
+          <option value="12">12 s</option>
+          <option value="30" selected>30 s</option>
+          <option value="60">60 s</option>
+          <option value="0">No Limit</option>
+        </select>
+      </div>
       <button class="btn primary" id="btn-run-play">Run Simulation</button>
+      <button class="btn" id="btn-cancel-play" disabled>Cancel</button>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Enable YBWC multi-core parallelism for Alpha-Beta at depth 4+ (exact same root value; Minimax automatically uses all CPU cores at depth 4+ with bit-exact node count).">
+        <input type="checkbox" id="play-ybwc"> <span id="play-ybwc-lbl">Parallel AB (YBWC)</span>
+      </label>
       <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
         <input type="checkbox" id="opt-grid" checked> Grid &amp; Ghost Danger (d&lt;=2)
       </label>
@@ -1532,8 +1650,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </select>
       </div>
       <div class="field"><label for="par-seed">Shared Seed</label><input id="par-seed" type="number" value="42" style="width:72px"></div>
-      <div class="field"><label for="par-steps">Max Steps</label><input id="par-steps" type="number" min="5" max="150" value="80" style="width:78px"></div>
+      <div class="field"><label for="par-steps">Max Steps</label><input id="par-steps" type="number" min="5" max="500" value="80" style="width:78px"></div>
+      <div class="field">
+        <label for="par-timeout">Timeout</label>
+        <select id="par-timeout" style="width:94px">
+          <option value="8">8 s</option>
+          <option value="30" selected>30 s</option>
+          <option value="60">60 s</option>
+          <option value="0">No Limit</option>
+        </select>
+      </div>
       <button class="btn primary" id="btn-run-parallel">Run All 3 in Parallel</button>
+      <button class="btn" id="btn-cancel-parallel" disabled>Cancel</button>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="All 3 algorithms always run concurrently across CPU cores, and Minimax automatically splits across all cores at depth 4+ with bit-exact node count. Check this to also split Alpha-Beta across cores via YBWC (exact root value; off by default for strict textbook sequential node counts).">
+        <input type="checkbox" id="par-ybwc"> <span id="par-ybwc-lbl">Parallel AB (YBWC)</span>
+      </label>
       <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
         <input type="checkbox" id="par-grid-opt" checked> Grid &amp; Ghost Danger (d&lt;=2)
       </label>
@@ -2414,9 +2545,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     drawMaze("canvas-play", fr.state, fr.action);
     $("play-event-line").textContent = `Step ${fr.step} | Action=${fr.action} | ${fr.event} | Delta=${fr.delta_score >= 0 ? "+" : ""}${fr.delta_score} | Food=${fr.state.food.length}`;
 
-    $("pk-out").innerHTML = sum.timed_out
-      ? '<span class="tag bad">TIMEOUT</span>'
-      : (sum.won ? '<span class="tag ok">WIN</span>' : (sum.caught ? '<span class="tag bad">CAUGHT</span>' : '<span class="tag warn">CAP</span>'));
+    $("pk-out").innerHTML = sum.cancelled
+      ? '<span class="tag warn">CANCELLED</span>'
+      : (sum.timed_out
+        ? '<span class="tag bad">TIMEOUT</span>'
+        : (sum.won ? '<span class="tag ok">WIN</span>' : (sum.caught ? '<span class="tag bad">CAUGHT</span>' : '<span class="tag warn">CAP</span>')));
     $("pk-score").textContent = fr.state.score;
     $("pk-move").textContent = `${fr.action} (${fr.value})`;
     $("pk-nodes").textContent = `${fr.nodes} / ${sum.total_nodes}`;
@@ -2488,19 +2621,37 @@ INDEX_HTML = r"""<!DOCTYPE html>
     $("play-toggle").textContent = "Play";
   }
 
+  let activePlayRunId = null;
+  let activeParRunId = null;
+
+  $("btn-cancel-play").addEventListener("click", async () => {
+    if (!activePlayRunId) return;
+    $("btn-cancel-play").disabled = true;
+    setStatus("Cancelling simulation...");
+    try { await apiPost("/api/cancel", { run_id: activePlayRunId }); } catch (e) {}
+  });
+
   $("btn-run-play").addEventListener("click", async () => {
     stopPlay();
     const btn = $("btn-run-play");
+    const cbtn = $("btn-cancel-play");
+    const runId = "play_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    activePlayRunId = runId;
     btn.disabled = true; btn.textContent = "Running...";
-    setStatus("Running live Pac-Man simulation...");
+    cbtn.disabled = false;
+    setStatus("Running live multi-core Pac-Man simulation...");
     try {
       playData = await apiPost("/api/play", {
+        run_id: runId,
         maze: $("play-maze").value,
         agent: $("play-agent").value,
         depth: parseInt($("play-depth").value),
         ghosts: $("play-ghosts").value,
         seed: parseInt($("play-seed").value),
         max_steps: parseInt($("play-steps").value),
+        timeout_sec: parseFloat($("play-timeout").value),
+        multi_core: true,
+        parallel_ab: $("play-ybwc").checked,
       });
       $("play-scrubber").max = playData.frames.length - 1;
       const s = playData.summary;
@@ -2508,11 +2659,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (s.warning) { wb.textContent = "Notice: " + s.warning; wb.style.display = "block"; }
       else { wb.style.display = "none"; }
       renderPlayFrame(0);
-      const outLabel = s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP"));
+      const outLabel = s.cancelled ? "CANCELLED" : (s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")));
       addLog("Play", s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${outLabel} | Score=${s.score} (${s.steps} steps)`);
       setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${outLabel}, Score ${s.score}, ${s.total_nodes.toLocaleString()} nodes).`);
     } catch (e) { setStatus("Error: " + e.message); }
-    finally { btn.disabled = false; btn.textContent = "Run Simulation"; }
+    finally {
+      activePlayRunId = null;
+      btn.disabled = false; btn.textContent = "Run Simulation";
+      cbtn.disabled = true;
+    }
   });
 
   $("play-scrubber").addEventListener("input", e => { stopPlay(); renderPlayFrame(parseInt(e.target.value)); });
@@ -2542,6 +2697,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   // ---------------- TAB 2: PARALLEL SIMULATION (ALL 3) ----------------
   function outcomeTagHtml(sum) {
+    if (sum.cancelled) return '<span class="tag warn">CANCELLED</span>';
     if (sum.timed_out) return '<span class="tag bad">TIMEOUT</span>';
     return sum.won ? '<span class="tag ok">WIN</span>'
       : (sum.caught ? '<span class="tag bad">CAUGHT</span>' : '<span class="tag warn">CAP</span>');
@@ -2653,18 +2809,33 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if ($("par-toggle")) $("par-toggle").textContent = "Play All";
   }
 
+  $("btn-cancel-parallel").addEventListener("click", async () => {
+    if (!activeParRunId) return;
+    $("btn-cancel-parallel").disabled = true;
+    setStatus("Cancelling all 3 parallel runs...");
+    try { await apiPost("/api/cancel", { run_id: activeParRunId }); } catch (e) {}
+  });
+
   $("btn-run-parallel").addEventListener("click", async () => {
     stopParallel();
     const btn = $("btn-run-parallel");
+    const cbtn = $("btn-cancel-parallel");
+    const runId = "par_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    activeParRunId = runId;
     btn.disabled = true; btn.textContent = "Running All 3...";
-    setStatus("Running System A (Minimax), System B1 (AB-Default), and System B2 (AB-Ordered) in parallel...");
+    cbtn.disabled = false;
+    setStatus(`Running all 3 algorithms concurrently across ${META ? META.cpu_count : "all"} CPU cores...`);
     try {
       parData = await apiPost("/api/parallel", {
+        run_id: runId,
         maze: $("par-maze").value,
         depth: parseInt($("par-depth").value),
         ghosts: $("par-ghosts").value,
         seed: parseInt($("par-seed").value),
         max_steps: parseInt($("par-steps").value),
+        timeout_sec: parseFloat($("par-timeout").value),
+        multi_core: true,
+        parallel_ab: $("par-ybwc").checked,
       });
       const cfg = parData.config;
       const cmp = parData.comparison;
@@ -2681,22 +2852,26 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const abSpdStr = cmp.ab_def_speedup !== null ? `${cmp.ab_def_speedup}x` : "N/A";
       const aoSpdStr = cmp.ab_ord_speedup !== null ? `${cmp.ab_ord_speedup}x` : "N/A";
 
-      $("par-ab-tag").textContent = cmp.ab_def_node_cut_pct !== null ? `${abCutStr} nodes | ${abSpdStr}` : (sAB.timed_out ? "Timed out" : "Ran (MM timeout)");
-      $("par-ao-tag").textContent = cmp.ab_ord_node_cut_pct !== null ? `${aoCutStr} nodes | ${aoSpdStr}` : (sAO.timed_out ? "Timed out" : "Ran (MM timeout)");
+      $("par-ab-tag").textContent = cmp.ab_def_node_cut_pct !== null ? `${abCutStr} nodes | ${abSpdStr}` : (sAB.cancelled ? "Cancelled" : (sAB.timed_out ? "Timed out" : "Ran (MM timeout)"));
+      $("par-ao-tag").textContent = cmp.ab_ord_node_cut_pct !== null ? `${aoCutStr} nodes | ${aoSpdStr}` : (sAO.cancelled ? "Cancelled" : (sAO.timed_out ? "Timed out" : "Ran (MM timeout)"));
 
       const eqBadge = $("par-equiv-badge");
-      if (cmp.any_timed_out) {
+      if (cmp.any_cancelled) {
         eqBadge.className = "tag warn";
-        eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "SAFETY TIMEOUT HIT";
-        $("par-equiv-note").textContent = `At depth ${cfg.depth} on ${cfg.maze}, unpruned search exceeded the per-move/run safety guard while Alpha-Beta continued running (demonstrating exponential O(b^m) intractability).`;
+        eqBadge.textContent = "CANCELLED BY USER";
+        $("par-equiv-note").textContent = `Stopped early on user cancel after ${cfg.wall_ms} ms wall-clock time. All steps completed before cancelling remain inspectable below.`;
+      } else if (cmp.any_timed_out) {
+        eqBadge.className = "tag warn";
+        eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "TIMEOUT REACHED";
+        $("par-equiv-note").textContent = `At depth ${cfg.depth} on ${cfg.maze}, unpruned search reached the ${cfg.timeout_sec}s timeout while Alpha-Beta ran further. Raise Timeout or choose No Limit to run longer.`;
       } else if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
         eqBadge.className = "tag ok";
         eqBadge.textContent = "ALL 3 IDENTICAL TRAJECTORY";
-        $("par-equiv-note").textContent = "All 3 algorithms chose the exact same move at every step and achieved the exact same score, while Alpha-Beta pruned the search tree.";
+        $("par-equiv-note").textContent = `All 3 algorithms chose the exact same move at every step (${cfg.wall_ms} ms real wall time across ${cfg.cpu_count} CPU cores) while Alpha-Beta pruned the search tree.`;
       } else if (cmp.first_diff_ab_def === null) {
         eqBadge.className = "tag info";
         eqBadge.textContent = "EQUAL-VALUE TIE-BREAK (AB-ORD)";
-        $("par-equiv-note").textContent = `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal tie-break at Step ${cmp.first_diff_ab_ord} (same root V*(s)).`;
+        $("par-equiv-note").textContent = `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal tie-break at Step ${cmp.first_diff_ab_ord} (same root V*(s); ${cfg.wall_ms} ms real wall time).`;
       } else {
         eqBadge.className = "tag warn";
         eqBadge.textContent = "CHECK TRAJECTORY";
@@ -2726,12 +2901,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       $("par-scrubber").max = Math.max(0, cmp.max_frames - 1);
       renderParallelFrame(0);
-      addLog("Parallel (All 3)", cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${sMM.total_ms} -> ${sAO.total_ms}`, `${aoCutStr} nodes | ${aoSpdStr} | Score=${sAO.score}`);
+      addLog("Parallel (All 3)", cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed}${cfg.parallel_ab ? ", YBWC" : ""})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${cfg.wall_ms}ms wall`, `${aoCutStr} nodes | ${aoSpdStr} | Score=${sAO.score}`);
       setStatus(cmp.ab_ord_node_cut_pct !== null
-        ? `Parallel simulation ready: AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes/move (${cmp.ab_ord_speedup}x faster) across ${sAO.steps} steps.`
-        : `Parallel simulation ready: Minimax hit safety timeout at depth ${cfg.depth}, while AB-Ordered completed ${sAO.steps} steps (Score=${sAO.score}).`);
+        ? `Parallel simulation ready (${cfg.wall_ms} ms wall time): AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes/move (${cmp.ab_ord_speedup}x faster) across ${sAO.steps} steps.`
+        : `Parallel simulation ready (${cfg.wall_ms} ms wall time): Minimax hit timeout at depth ${cfg.depth}, while AB-Ordered completed ${sAO.steps} steps (Score=${sAO.score}).`);
     } catch (e) { setStatus("Error: " + e.message); }
-    finally { btn.disabled = false; btn.textContent = "Run All 3 in Parallel"; }
+    finally {
+      activeParRunId = null;
+      btn.disabled = false; btn.textContent = "Run All 3 in Parallel";
+      cbtn.disabled = true;
+    }
   });
 
   $("par-scrubber").addEventListener("input", e => { stopParallel(); renderParallelFrame(parseInt(e.target.value)); });
@@ -3160,6 +3339,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     $("sb-host").textContent = window.location.host;
     const r = await fetch("/api/meta");
     META = await r.json();
+    const cpus = META.cpu_count || 1;
+    $("cpu-badge").textContent = `${cpus} CPU ${cpus === 1 ? "Core" : "Cores"} Ready`;
+    $("play-ybwc-lbl").textContent = `Parallel AB (${cpus} CPUs)`;
+    $("par-ybwc-lbl").textContent = `Parallel AB (${cpus} CPUs)`;
     drawMaze("canvas-play", META.mazes.smallClassic.state, "East");
     drawMaze("canvas-par-mm", META.mazes.smallClassic.state, "East");
     drawMaze("canvas-par-ab", META.mazes.smallClassic.state, "East");
@@ -3248,6 +3431,8 @@ class PacManWebHandler(BaseHTTPRequestHandler):
                 self._send_json(api_timed_race(body))
             elif path == "/api/benchmark":
                 self._send_json(api_benchmark())
+            elif path == "/api/cancel":
+                self._send_json(api_cancel(body))
             else:
                 self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
         except Exception as exc:
@@ -3258,10 +3443,12 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
     sim.setup_console()
     server = ThreadingHTTPServer((host, port), PacManWebHandler)
     url = f"http://{host}:{port}"
+    if sim.CPU_COUNT > 1:
+        threading.Thread(target=sim.get_process_pool, args=(sim.CPU_COUNT,), daemon=True).start()
     print("\n" + "=" * 72)
     print("  PAC-MAN ADVERSARIAL SEARCH LAB - WEB GUI VISUALIZER & TRACER")
     print("=" * 72)
-    print(f"  Server running at: {url}")
+    print(f"  Server running at: {url}  (Multi-core pool: {sim.CPU_COUNT} CPU cores)")
     print("  Press Ctrl+C in this terminal to stop the server.")
     print("=" * 72)
     if open_browser:
@@ -3272,6 +3459,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
         print("\nWeb server stopped cleanly. Goodbye!")
     finally:
         server.server_close()
+        sim.shutdown_process_pool()
 
 
 def main() -> None:

@@ -43,6 +43,8 @@ Quick Usage:
 """
 
 import argparse
+import atexit
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait as futures_wait
 import csv
 import json
 import math
@@ -51,8 +53,9 @@ import os
 from pathlib import Path
 import random
 import sys
+import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -728,10 +731,68 @@ def evaluate_state(state: GameState) -> float:
 
 
 # ----------------------------------------------------------------------------
-# 4. SYSTEM A: STANDARD MULTI-AGENT MINIMAX AGENT
+# 4. SYSTEM A: STANDARD MULTI-AGENT MINIMAX AGENT (+ PURE-PYTHON MULTI-CORE)
 # ----------------------------------------------------------------------------
 class SearchTimeout(Exception):
-    pass
+    def __init__(self, nodes: int = 0, cutoffs: int = 0):
+        super().__init__("Search timed out")
+        self.nodes = nodes
+        self.cutoffs = cutoffs
+
+
+class SearchCancelled(Exception):
+    def __init__(self, nodes: int = 0, cutoffs: int = 0):
+        super().__init__("Search cancelled")
+        self.nodes = nodes
+        self.cutoffs = cutoffs
+
+
+CPU_COUNT = max(1, os.cpu_count() or 1)
+_POOL_LOCK = threading.Lock()
+_PROCESS_POOL: Optional[ProcessPoolExecutor] = None
+_POOL_WORKERS = 0
+
+
+def get_process_pool(max_workers: Optional[int] = None) -> ProcessPoolExecutor:
+    """Return a shared, lazily initialized cross-platform ProcessPoolExecutor."""
+    global _PROCESS_POOL, _POOL_WORKERS
+    target = max(1, min(int(max_workers or CPU_COUNT), CPU_COUNT))
+    with _POOL_LOCK:
+        if _PROCESS_POOL is None or _POOL_WORKERS < target:
+            if _PROCESS_POOL is not None:
+                try:
+                    _PROCESS_POOL.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
+            _PROCESS_POOL = ProcessPoolExecutor(max_workers=target)
+            _POOL_WORKERS = target
+        return _PROCESS_POOL
+
+
+def shutdown_process_pool(force_kill: bool = False) -> None:
+    """Cleanly shut down (or forcibly terminate on Cancel) worker processes."""
+    global _PROCESS_POOL, _POOL_WORKERS
+    with _POOL_LOCK:
+        pool = _PROCESS_POOL
+        _PROCESS_POOL = None
+        _POOL_WORKERS = 0
+    if pool is None:
+        return
+    if force_kill:
+        procs = getattr(pool, "_processes", None)
+        if isinstance(procs, dict):
+            for proc in list(procs.values()):
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+    try:
+        pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+
+
+atexit.register(shutdown_process_pool)
 
 
 def _step_pac_prim(
@@ -864,34 +925,524 @@ def _step_ghost_prim(
     )
 
 
+def _minimax_search_core(
+    geom: _MazeGeometry,
+    spawn_idxs: Tuple[int, ...],
+    pac_idx: int,
+    g_idxs: Tuple[int, ...],
+    timers: Tuple[int, ...],
+    food_mask: int,
+    food_cnt: int,
+    cap_mask: int,
+    cap_cnt: int,
+    score: int,
+    caught: bool,
+    agent_index: int,
+    depth_left: int,
+    deadline: Optional[float] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> Tuple[float, int]:
+    pac_next_idxs = geom.pac_next_idxs
+    ghost_next_idxs = geom.ghost_next_idxs
+    food_rings = geom.food_rings
+    dist_table = geom.dist_table
+    active_pen = geom.active_pen_table
+    scared_bonus = geom.scared_bonus_table
+    n_ghosts = len(g_idxs)
+    n_agents = 1 + n_ghosts
+    full_scared = (SCARED_TIME,) * n_ghosts
+    has_deadline = deadline is not None
+    has_cancel = cancel_event is not None
+    perf = time.perf_counter
+    eval_fast = _eval_fast
+    step_pac = _step_pac_prim
+    step_ghost = _step_ghost_prim
+    inf = math.inf
+    nodes = 0
+
+    def search(
+        p_idx: int,
+        gs: Tuple[int, ...],
+        ts: Tuple[int, ...],
+        fm: int,
+        fc: int,
+        cm: int,
+        cc: int,
+        sc: int,
+        ct: bool,
+        a_idx: int,
+        d_left: int,
+    ) -> float:
+        nonlocal nodes
+        nodes += 1
+        if (nodes & 255) == 0:
+            if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                raise SearchCancelled(nodes)
+            if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                raise SearchTimeout(nodes)
+
+        if ct or fc == 0 or d_left == 0:
+            return eval_fast(
+                food_rings, dist_table, active_pen, scared_bonus,
+                p_idx, gs, ts, fm, fc, cc, sc, ct,
+            )
+
+        next_agent = a_idx + 1
+        if next_agent == n_agents:
+            next_agent = 0
+            next_depth = d_left - 1
+        else:
+            next_depth = d_left
+
+        if a_idx == 0:
+            v = -inf
+            for npac in pac_next_idxs[p_idx]:
+                p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                    npac, gs, spawn_idxs, ts, full_scared, fm, fc, cm, cc, sc,
+                )
+                cv = search(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth)
+                if cv > v:
+                    v = cv
+            return v
+        else:
+            g_i = a_idx - 1
+            v = inf
+            if next_depth == 0:
+                f_bonus = _food_bonus_fast(food_rings, p_idx, fm) if fm else 0.0
+                for ng in ghost_next_idxs[gs[g_i]]:
+                    nodes += 1
+                    if (nodes & 255) == 0:
+                        if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                            raise SearchCancelled(nodes)
+                        if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                            raise SearchTimeout(nodes)
+                    g2, t2, s2, c2 = step_ghost(g_i, ng, p_idx, gs, spawn_idxs, ts, sc)
+                    cv = eval_fast(
+                        food_rings, dist_table, active_pen, scared_bonus,
+                        p_idx, g2, t2, fm, fc, cc, s2, c2, f_bonus,
+                    )
+                    if cv < v:
+                        v = cv
+                return v
+            for ng in ghost_next_idxs[gs[g_i]]:
+                g2, t2, s2, c2 = step_ghost(g_i, ng, p_idx, gs, spawn_idxs, ts, sc)
+                cv = search(p_idx, g2, t2, fm, fc, cm, cc, s2, c2, next_agent, next_depth)
+                if cv < v:
+                    v = cv
+            return v
+
+    val = search(pac_idx, g_idxs, timers, food_mask, food_cnt, cap_mask, cap_cnt, score, caught, agent_index, depth_left)
+    return val, nodes
+
+
+_KEY0 = itemgetter(0)
+
+
+def _alphabeta_search_core(
+    geom: _MazeGeometry,
+    spawn_idxs: Tuple[int, ...],
+    pac_idx: int,
+    g_idxs: Tuple[int, ...],
+    timers: Tuple[int, ...],
+    food_mask: int,
+    food_cnt: int,
+    cap_mask: int,
+    cap_cnt: int,
+    score: int,
+    caught: bool,
+    agent_index: int,
+    depth_left: int,
+    alpha: float,
+    beta: float,
+    move_ordering: bool,
+    deadline: Optional[float] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> Tuple[float, int, int]:
+    pac_next_idxs = geom.pac_next_idxs
+    ghost_next_idxs = geom.ghost_next_idxs
+    food_rings = geom.food_rings
+    dist_table = geom.dist_table
+    active_pen = geom.active_pen_table
+    scared_bonus = geom.scared_bonus_table
+    n_ghosts = len(g_idxs)
+    n_agents = 1 + n_ghosts
+    full_scared = (SCARED_TIME,) * n_ghosts
+    has_deadline = deadline is not None
+    has_cancel = cancel_event is not None
+    perf = time.perf_counter
+    eval_fast = _eval_fast
+    step_pac = _step_pac_prim
+    step_ghost = _step_ghost_prim
+    key0 = _KEY0
+    inf = math.inf
+    nodes = 0
+    cutoffs = 0
+
+    if not move_ordering:
+        def search_ab(
+            p_idx: int,
+            gs: Tuple[int, ...],
+            ts: Tuple[int, ...],
+            fm: int,
+            fc: int,
+            cm: int,
+            cc: int,
+            sc: int,
+            ct: bool,
+            a_idx: int,
+            d_left: int,
+            a: float,
+            b: float,
+        ) -> float:
+            nonlocal nodes, cutoffs
+            nodes += 1
+            if (nodes & 255) == 0:
+                if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                    raise SearchCancelled(nodes, cutoffs)
+                if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout(nodes, cutoffs)
+
+            if ct or fc == 0 or d_left == 0:
+                return eval_fast(
+                    food_rings, dist_table, active_pen, scared_bonus,
+                    p_idx, gs, ts, fm, fc, cc, sc, ct,
+                )
+
+            next_agent = a_idx + 1
+            if next_agent == n_agents:
+                next_agent = 0
+                next_depth = d_left - 1
+            else:
+                next_depth = d_left
+
+            if a_idx == 0:
+                v = -inf
+                for npac in pac_next_idxs[p_idx]:
+                    p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                        npac, gs, spawn_idxs, ts, full_scared, fm, fc, cm, cc, sc,
+                    )
+                    cv = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth, a, b)
+                    if cv > v:
+                        v = cv
+                    if v >= b:
+                        cutoffs += 1
+                        return v
+                    if v > a:
+                        a = v
+                return v
+            else:
+                g_i = a_idx - 1
+                v = inf
+                if next_depth == 0:
+                    f_bonus = _food_bonus_fast(food_rings, p_idx, fm) if fm else 0.0
+                    for ng in ghost_next_idxs[gs[g_i]]:
+                        nodes += 1
+                        if (nodes & 255) == 0:
+                            if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                                raise SearchCancelled(nodes, cutoffs)
+                            if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                                raise SearchTimeout(nodes, cutoffs)
+                        g2, t2, s2, c2 = step_ghost(g_i, ng, p_idx, gs, spawn_idxs, ts, sc)
+                        cv = eval_fast(
+                            food_rings, dist_table, active_pen, scared_bonus,
+                            p_idx, g2, t2, fm, fc, cc, s2, c2, f_bonus,
+                        )
+                        if cv < v:
+                            v = cv
+                        if v <= a:
+                            cutoffs += 1
+                            return v
+                        if v < b:
+                            b = v
+                    return v
+                for ng in ghost_next_idxs[gs[g_i]]:
+                    g2, t2, s2, c2 = step_ghost(g_i, ng, p_idx, gs, spawn_idxs, ts, sc)
+                    cv = search_ab(p_idx, g2, t2, fm, fc, cm, cc, s2, c2, next_agent, next_depth, a, b)
+                    if cv < v:
+                        v = cv
+                    if v <= a:
+                        cutoffs += 1
+                        return v
+                    if v < b:
+                        b = v
+                return v
+    else:
+        def search_ab(
+            p_idx: int,
+            gs: Tuple[int, ...],
+            ts: Tuple[int, ...],
+            fm: int,
+            fc: int,
+            cm: int,
+            cc: int,
+            sc: int,
+            ct: bool,
+            a_idx: int,
+            d_left: int,
+            a: float,
+            b: float,
+        ) -> float:
+            nonlocal nodes, cutoffs
+            nodes += 1
+            if (nodes & 255) == 0:
+                if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                    raise SearchCancelled(nodes, cutoffs)
+                if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout(nodes, cutoffs)
+
+            if ct or fc == 0 or d_left == 0:
+                return eval_fast(
+                    food_rings, dist_table, active_pen, scared_bonus,
+                    p_idx, gs, ts, fm, fc, cc, sc, ct,
+                )
+
+            next_agent = a_idx + 1
+            if next_agent == n_agents:
+                next_agent = 0
+                next_depth = d_left - 1
+            else:
+                next_depth = d_left
+
+            if a_idx == 0:
+                children = []
+                for npac in pac_next_idxs[p_idx]:
+                    p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
+                        npac, gs, spawn_idxs, ts, full_scared, fm, fc, cm, cc, sc,
+                    )
+                    ev = eval_fast(
+                        food_rings, dist_table, active_pen, scared_bonus,
+                        p2, g2, t2, fm2, fc2, cc2, s2, c2,
+                    )
+                    children.append((ev, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2))
+                if len(children) > 1:
+                    children.sort(key=key0, reverse=True)
+                v = -inf
+                for _, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 in children:
+                    cv = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth, a, b)
+                    if cv > v:
+                        v = cv
+                    if v >= b:
+                        cutoffs += 1
+                        return v
+                    if v > a:
+                        a = v
+                return v
+            else:
+                g_i = a_idx - 1
+                f_bonus = _food_bonus_fast(food_rings, p_idx, fm) if fm else 0.0
+                g_moves = ghost_next_idxs[gs[g_i]]
+                if next_depth == 0:
+                    evs = []
+                    for ng in g_moves:
+                        g2, t2, s2, c2 = step_ghost(g_i, ng, p_idx, gs, spawn_idxs, ts, sc)
+                        evs.append(
+                            eval_fast(
+                                food_rings, dist_table, active_pen, scared_bonus,
+                                p_idx, g2, t2, fm, fc, cc, s2, c2, f_bonus,
+                            )
+                        )
+                    if len(evs) > 1:
+                        evs.sort()
+                    v = inf
+                    for cv in evs:
+                        nodes += 1
+                        if (nodes & 255) == 0:
+                            if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                                raise SearchCancelled(nodes, cutoffs)
+                            if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                                raise SearchTimeout(nodes, cutoffs)
+                        if cv < v:
+                            v = cv
+                        if v <= a:
+                            cutoffs += 1
+                            return v
+                        if v < b:
+                            b = v
+                    return v
+
+                children_g = []
+                for ng in g_moves:
+                    g2, t2, s2, c2 = step_ghost(g_i, ng, p_idx, gs, spawn_idxs, ts, sc)
+                    ev = eval_fast(
+                        food_rings, dist_table, active_pen, scared_bonus,
+                        p_idx, g2, t2, fm, fc, cc, s2, c2, f_bonus,
+                    )
+                    children_g.append((ev, g2, t2, s2, c2))
+                if len(children_g) > 1:
+                    children_g.sort(key=key0)
+                v = inf
+                for _, g2, t2, s2, c2 in children_g:
+                    cv = search_ab(p_idx, g2, t2, fm, fc, cm, cc, s2, c2, next_agent, next_depth, a, b)
+                    if cv < v:
+                        v = cv
+                    if v <= a:
+                        cutoffs += 1
+                        return v
+                    if v < b:
+                        b = v
+                return v
+
+    val = search_ab(
+        pac_idx, g_idxs, timers, food_mask, food_cnt, cap_mask, cap_cnt,
+        score, caught, agent_index, depth_left, alpha, beta,
+    )
+    return val, nodes, cutoffs
+
+
+# Top-level picklable worker entry points (Linux forkserver & Windows spawn safe)
+def _minimax_subtree_worker(payload: Tuple[Any, ...]) -> Tuple[str, float, int]:
+    (width, height, walls, spawn_idxs, pac_idx, g_idxs, timers,
+     food_mask, food_cnt, cap_mask, cap_cnt, score, caught,
+     agent_index, depth_left, remaining_sec) = payload
+    geom = _get_geometry(width, height, walls)
+    local_deadline = (time.perf_counter() + remaining_sec) if remaining_sec is not None else None
+    try:
+        val, nodes = _minimax_search_core(
+            geom, spawn_idxs, pac_idx, g_idxs, timers,
+            food_mask, food_cnt, cap_mask, cap_cnt, score, caught,
+            agent_index, depth_left, local_deadline, None,
+        )
+        return ("OK", val, nodes)
+    except SearchTimeout as exc:
+        return ("TIMEOUT", 0.0, exc.nodes)
+
+
+def _alphabeta_subtree_worker(payload: Tuple[Any, ...]) -> Tuple[str, float, int, int]:
+    (width, height, walls, spawn_idxs, pac_idx, g_idxs, timers,
+     food_mask, food_cnt, cap_mask, cap_cnt, score, caught,
+     agent_index, depth_left, alpha, beta, move_ordering, remaining_sec) = payload
+    geom = _get_geometry(width, height, walls)
+    local_deadline = (time.perf_counter() + remaining_sec) if remaining_sec is not None else None
+    try:
+        val, nodes, cutoffs = _alphabeta_search_core(
+            geom, spawn_idxs, pac_idx, g_idxs, timers,
+            food_mask, food_cnt, cap_mask, cap_cnt, score, caught,
+            agent_index, depth_left, alpha, beta, move_ordering, local_deadline, None,
+        )
+        return ("OK", val, nodes, cutoffs)
+    except SearchTimeout as exc:
+        return ("TIMEOUT", 0.0, exc.nodes, exc.cutoffs)
+
+
+def _single_move_worker(payload: Tuple[Any, ...]) -> Tuple[str, str, float, int, int]:
+    (agent_kind, depth, width, height, walls, spawn_idxs, ghost_spawns,
+     pac_idx, g_idxs, timers, food_mask, food_cnt, cap_mask, cap_cnt,
+     score, steps, caught, remaining_sec) = payload
+    geom = _get_geometry(width, height, walls)
+    st = GameState._fast(
+        geom, pac_idx, g_idxs, spawn_idxs, ghost_spawns, timers,
+        food_mask, food_cnt, cap_mask, cap_cnt, score, steps, caught,
+    )
+    local_deadline = (time.perf_counter() + remaining_sec) if remaining_sec is not None else None
+    if agent_kind == "minimax":
+        ag: Any = MinimaxAgent(depth=depth, workers=1)
+    elif agent_kind == "alphabeta":
+        ag = AlphaBetaAgent(depth=depth, move_ordering=False, workers=1)
+    else:
+        ag = AlphaBetaAgent(depth=depth, move_ordering=True, workers=1)
+    try:
+        act, val, nodes = ag.get_action(st, deadline=local_deadline)
+        return ("OK", act, val, nodes, getattr(ag, "cutoffs", 0))
+    except SearchTimeout:
+        return ("TIMEOUT", "", 0.0, getattr(ag, "nodes_expanded", 0), getattr(ag, "cutoffs", 0))
+
+
+def _wait_futures_interruptible(
+    futs: List[Any],
+    deadline: Optional[float],
+    cancel_event: Optional[threading.Event],
+) -> None:
+    """Wait for all futures while honoring cancel_event and deadline cleanly."""
+    pending = set(futs)
+    while pending:
+        if cancel_event is not None and cancel_event.is_set():
+            for f in pending:
+                f.cancel()
+            still_running = [f for f in pending if not f.done()]
+            if still_running:
+                shutdown_process_pool(force_kill=True)
+            raise SearchCancelled()
+        if deadline is not None:
+            rem = deadline - time.perf_counter()
+            if rem <= 0.0:
+                # Give workers a brief grace window to return their own TIMEOUT tuple cleanly
+                _, pending = futures_wait(pending, timeout=0.12)
+                if pending:
+                    for f in pending:
+                        f.cancel()
+                    raise SearchTimeout()
+                break
+            slice_t = min(0.06, rem)
+        else:
+            slice_t = 0.06
+        _, pending = futures_wait(pending, timeout=slice_t, return_when=FIRST_COMPLETED)
+
+
+def run_single_move_in_pool(
+    agent_kind: str,
+    depth: int,
+    state: GameState,
+    deadline: Optional[float] = None,
+    cancel_event: Optional[threading.Event] = None,
+    max_workers: Optional[int] = None,
+) -> Tuple[str, float, int, int]:
+    """Execute one sequential move inside the shared worker pool (bypasses Python GIL)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise SearchCancelled()
+    rem = (deadline - time.perf_counter()) if deadline is not None else None
+    if rem is not None and rem <= 0.0:
+        raise SearchTimeout()
+    geom = state._geom
+    payload = (
+        agent_kind, depth, geom.width, geom.height, geom.walls,
+        state._spawn_idxs, state.ghost_spawns, state._pac_idx, state._ghost_idxs,
+        state.scared_timers, state._food_mask, state._food_count,
+        state._cap_mask, state._cap_count, state.score, state.steps, state.caught, rem,
+    )
+    pool = get_process_pool(max_workers or CPU_COUNT)
+    fut = pool.submit(_single_move_worker, payload)
+    _wait_futures_interruptible([fut], deadline, cancel_event)
+    status, act, val, nodes, cutoffs = fut.result()
+    if status == "TIMEOUT":
+        raise SearchTimeout(nodes, cutoffs)
+    return act, val, nodes, cutoffs
+
+
 class MinimaxAgent:
     """System A: Unpruned multi-agent depth-limited Minimax (1 MAX vs. k MIN ghosts)."""
 
-    def __init__(self, depth: int = 2):
+    def __init__(self, depth: int = 2, workers: int = 1):
         self.depth = depth
+        self.workers = max(1, int(workers))
         self.nodes_expanded = 0
         self.last_action_values: Dict[str, float] = {}
 
-    def get_action(self, state: GameState, deadline: Optional[float] = None) -> Tuple[str, float, int]:
+    def get_action(
+        self,
+        state: GameState,
+        deadline: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[str, float, int]:
         self.nodes_expanded = 0
         self.last_action_values = {}
         geom = state._geom
-        pac_moves = geom.pac_moves
-        pac_next_idxs = geom.pac_next_idxs
-        ghost_next_idxs = geom.ghost_next_idxs
-        food_rings = geom.food_rings
-        dist_table = geom.dist_table
-        active_pen = geom.active_pen_table
-        scared_bonus = geom.scared_bonus_table
-        spawn_idxs = state._spawn_idxs
         n_ghosts = len(state._ghost_idxs)
         n_agents = 1 + n_ghosts
+        use_parallel = (
+            self.workers > 1
+            and CPU_COUNT > 1
+            and ((n_ghosts >= 2 and self.depth >= 4) or (n_ghosts == 1 and self.depth >= 6))
+        )
+        if use_parallel:
+            return self._get_action_parallel(state, deadline, cancel_event)
+
+        pac_moves = geom.pac_moves
+        spawn_idxs = state._spawn_idxs
         full_scared = (SCARED_TIME,) * n_ghosts
         has_deadline = deadline is not None
+        has_cancel = cancel_event is not None
         perf = time.perf_counter
-        eval_fast = _eval_fast
         step_pac = _step_pac_prim
-        step_ghost = _step_ghost_prim
         inf = math.inf
 
         root_moves = pac_moves[state._pac_idx]
@@ -899,84 +1450,30 @@ class MinimaxAgent:
         best_val = -inf
         nodes = 0
 
-        def search(
-            pac_idx: int,
-            g_idxs: Tuple[int, ...],
-            timers: Tuple[int, ...],
-            food_mask: int,
-            food_cnt: int,
-            cap_mask: int,
-            cap_cnt: int,
-            score: int,
-            caught: bool,
-            agent_index: int,
-            depth_left: int,
-        ) -> float:
-            nonlocal nodes
-            nodes += 1
-            if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
-                raise SearchTimeout()
-
-            if caught or food_cnt == 0 or depth_left == 0:
-                return eval_fast(
-                    food_rings, dist_table, active_pen, scared_bonus,
-                    pac_idx, g_idxs, timers, food_mask, food_cnt, cap_cnt, score, caught,
-                )
-
-            next_agent = agent_index + 1
-            if next_agent == n_agents:
-                next_agent = 0
-                next_depth = depth_left - 1
-            else:
-                next_depth = depth_left
-
-            if agent_index == 0:
-                v = -inf
-                for npac in pac_next_idxs[pac_idx]:
-                    p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
-                        npac, g_idxs, spawn_idxs, timers, full_scared,
-                        food_mask, food_cnt, cap_mask, cap_cnt, score,
-                    )
-                    cv = search(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth)
-                    if cv > v:
-                        v = cv
-                return v
-            else:
-                g_i = agent_index - 1
-                v = inf
-                if next_depth == 0:
-                    # Inline leaf evaluation on last ghost at bottom ply (identical node count & value)
-                    f_bonus = _food_bonus_fast(food_rings, pac_idx, food_mask) if food_mask else 0.0
-                    for ng in ghost_next_idxs[g_idxs[g_i]]:
-                        nodes += 1
-                        if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
-                            raise SearchTimeout()
-                        g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
-                        cv = eval_fast(
-                            food_rings, dist_table, active_pen, scared_bonus,
-                            pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
-                        )
-                        if cv < v:
-                            v = cv
-                    return v
-                for ng in ghost_next_idxs[g_idxs[g_i]]:
-                    g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
-                    cv = search(pac_idx, g2, t2, food_mask, food_cnt, cap_mask, cap_cnt, s2, c2, next_agent, next_depth)
-                    if cv < v:
-                        v = cv
-                return v
-
         first_next_agent = 1 % n_agents
         first_depth = self.depth - 1 if first_next_agent == 0 else self.depth
         try:
             for action, npac in root_moves:
+                if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                    raise SearchCancelled(nodes)
                 if has_deadline and perf() >= deadline:  # type: ignore[operator]
-                    raise SearchTimeout()
+                    raise SearchTimeout(nodes)
                 p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
                     npac, state._ghost_idxs, spawn_idxs, state.scared_timers, full_scared,
                     state._food_mask, state._food_count, state._cap_mask, state._cap_count, state.score,
                 )
-                val = search(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, first_next_agent, first_depth)
+                try:
+                    val, sub_nodes = _minimax_search_core(
+                        geom, spawn_idxs, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2,
+                        first_next_agent, first_depth, deadline, cancel_event,
+                    )
+                    nodes += sub_nodes
+                except SearchTimeout as exc:
+                    nodes += exc.nodes
+                    raise SearchTimeout(nodes) from None
+                except SearchCancelled as exc:
+                    nodes += exc.nodes
+                    raise SearchCancelled(nodes) from None
                 self.last_action_values[action] = val
                 if val > best_val:
                     best_val = val
@@ -984,6 +1481,135 @@ class MinimaxAgent:
         finally:
             self.nodes_expanded = nodes
 
+        return best_action, best_val, self.nodes_expanded
+
+    def _get_action_parallel(
+        self,
+        state: GameState,
+        deadline: Optional[float],
+        cancel_event: Optional[threading.Event],
+    ) -> Tuple[str, float, int]:
+        """Split independent Ply-1/Ply-2 subtrees across CPU cores with bit-exact node count."""
+        geom = state._geom
+        spawn_idxs = state._spawn_idxs
+        n_ghosts = len(state._ghost_idxs)
+        n_agents = 1 + n_ghosts
+        full_scared = (SCARED_TIME,) * n_ghosts
+        root_moves = geom.pac_moves[state._pac_idx]
+        ghost_next_idxs = geom.ghost_next_idxs
+        split_ply2 = (n_ghosts == 2 and self.depth >= 5)
+
+        pool = get_process_pool(self.workers)
+        rem = (deadline - time.perf_counter()) if deadline is not None else None
+        if rem is not None and rem <= 0.0:
+            raise SearchTimeout(0)
+
+        # Build independent subtree tasks while counting exact upper-level nodes
+        nodes = 0
+        root_direct_vals: Dict[int, float] = {}
+        # Map: root_idx -> list of (g1_idx, direct_val_or_None, list_of_futures)
+        g1_groups: Dict[int, List[Tuple[Optional[float], List[Any]]]] = {}
+        all_futs: List[Any] = []
+
+        for r_idx, (action, npac) in enumerate(root_moves):
+            p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = _step_pac_prim(
+                npac, state._ghost_idxs, spawn_idxs, state.scared_timers, full_scared,
+                state._food_mask, state._food_count, state._cap_mask, state._cap_count, state.score,
+            )
+            nodes += 1  # Ghost 1 MIN node visit
+            if c2 or fc2 == 0 or self.depth == 0:
+                root_direct_vals[r_idx] = _eval_fast(
+                    geom.food_rings, geom.dist_table, geom.active_pen_table, geom.scared_bonus_table,
+                    p2, g2, t2, fm2, fc2, cc2, s2, c2,
+                )
+                continue
+
+            next_after_g1 = 2 % n_agents
+            depth_after_g1 = self.depth - 1 if next_after_g1 == 0 else self.depth
+            groups: List[Tuple[Optional[float], List[Any]]] = []
+
+            for ng1 in ghost_next_idxs[g2[0]]:
+                g3, t3, s3, c3 = _step_ghost_prim(0, ng1, p2, g2, spawn_idxs, t2, s2)
+                if split_ply2:
+                    nodes += 1  # Ghost 2 MIN node visit
+                    if c3 or fc2 == 0 or depth_after_g1 == 0:
+                        ev = _eval_fast(
+                            geom.food_rings, geom.dist_table, geom.active_pen_table, geom.scared_bonus_table,
+                            p2, g3, t3, fm2, fc2, cc2, s3, c3,
+                        )
+                        groups.append((ev, []))
+                    else:
+                        g2_futs = []
+                        for ng2 in ghost_next_idxs[g3[1]]:
+                            g4, t4, s4, c4 = _step_ghost_prim(1, ng2, p2, g3, spawn_idxs, t3, s3)
+                            payload = (
+                                geom.width, geom.height, geom.walls, spawn_idxs,
+                                p2, g4, t4, fm2, fc2, cm2, cc2, s4, c4,
+                                0, self.depth - 1, rem,
+                            )
+                            fut = pool.submit(_minimax_subtree_worker, payload)
+                            g2_futs.append(fut)
+                            all_futs.append(fut)
+                        groups.append((None, g2_futs))
+                else:
+                    payload = (
+                        geom.width, geom.height, geom.walls, spawn_idxs,
+                        p2, g3, t3, fm2, fc2, cm2, cc2, s3, c3,
+                        next_after_g1, depth_after_g1, rem,
+                    )
+                    fut = pool.submit(_minimax_subtree_worker, payload)
+                    groups.append((None, [fut]))
+                    all_futs.append(fut)
+
+            g1_groups[r_idx] = groups
+
+        try:
+            _wait_futures_interruptible(all_futs, deadline, cancel_event)
+            timed_out = False
+            fut_results: Dict[Any, float] = {}
+            for fut in all_futs:
+                st_code, val, sub_nodes = fut.result()
+                nodes += sub_nodes
+                if st_code == "TIMEOUT":
+                    timed_out = True
+                else:
+                    fut_results[fut] = val
+            if timed_out:
+                raise SearchTimeout(nodes)
+        except SearchTimeout:
+            for fut in all_futs:
+                if fut.done() and not fut.cancelled():
+                    try:
+                        _, _, sn = fut.result()
+                        nodes += sn
+                    except Exception:
+                        pass
+            self.nodes_expanded = nodes
+            raise SearchTimeout(nodes) from None
+        except SearchCancelled:
+            self.nodes_expanded = nodes
+            raise SearchCancelled(nodes) from None
+
+        best_action = root_moves[0][0]
+        best_val = -math.inf
+        for r_idx, (action, _) in enumerate(root_moves):
+            if r_idx in root_direct_vals:
+                val = root_direct_vals[r_idx]
+            else:
+                val = math.inf
+                for direct_ev, futs in g1_groups[r_idx]:
+                    if direct_ev is not None:
+                        gv = direct_ev
+                    else:
+                        gv = min(fut_results[f] for f in futs)
+                    if gv < val:
+                        val = gv
+            self.last_action_values[action] = val
+            if val > best_val:
+                best_val = val
+                best_action = action
+
+        self.nodes_expanded = nodes
         return best_action, best_val, self.nodes_expanded
 
     def _value(self, state: GameState, agent_index: int, depth_left: int, deadline: Optional[float]) -> float:
@@ -1012,17 +1638,15 @@ class MinimaxAgent:
 
 
 # ----------------------------------------------------------------------------
-# 5. SYSTEM B: MULTI-AGENT ALPHA-BETA PRUNING AGENT
+# 5. SYSTEM B: MULTI-AGENT ALPHA-BETA PRUNING AGENT (+ OPTIONAL YBWC MULTI-CORE)
 # ----------------------------------------------------------------------------
-_KEY0 = itemgetter(0)
-
-
 class AlphaBetaAgent:
     """System B: Multi-agent depth-limited Minimax with Alpha-Beta Pruning."""
 
-    def __init__(self, depth: int = 2, move_ordering: bool = False):
+    def __init__(self, depth: int = 2, move_ordering: bool = False, workers: int = 1):
         self.depth = depth
         self.move_ordering = move_ordering
+        self.workers = max(1, int(workers))
         self.nodes_expanded = 0
         self.cutoffs = 0
 
@@ -1039,6 +1663,7 @@ class AlphaBetaAgent:
         deadline: Optional[float] = None,
         trace_log: Optional[List[str]] = None,
         trace_max_lines: int = 65,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[str, float, int]:
         if trace_log is not None:
             return self._get_action_traced(state, deadline, trace_log, trace_max_lines)
@@ -1046,228 +1671,25 @@ class AlphaBetaAgent:
         self.nodes_expanded = 0
         self.cutoffs = 0
         geom = state._geom
-        pac_moves = geom.pac_moves
-        pac_next_idxs = geom.pac_next_idxs
-        ghost_next_idxs = geom.ghost_next_idxs
-        food_rings = geom.food_rings
-        dist_table = geom.dist_table
-        active_pen = geom.active_pen_table
-        scared_bonus = geom.scared_bonus_table
         spawn_idxs = state._spawn_idxs
         n_ghosts = len(state._ghost_idxs)
         n_agents = 1 + n_ghosts
         full_scared = (SCARED_TIME,) * n_ghosts
         has_deadline = deadline is not None
+        has_cancel = cancel_event is not None
         ordering = self.move_ordering
         perf = time.perf_counter
         eval_fast = _eval_fast
         step_pac = _step_pac_prim
-        step_ghost = _step_ghost_prim
-        key0 = _KEY0
         inf = math.inf
 
-        root_moves = pac_moves[state._pac_idx]
+        root_moves = geom.pac_moves[state._pac_idx]
         best_action = root_moves[0][0]
         best_val = -inf
         alpha = -inf
         beta = inf
         nodes = 0
         cutoffs = 0
-
-        if not ordering:
-            def search_ab(
-                pac_idx: int,
-                g_idxs: Tuple[int, ...],
-                timers: Tuple[int, ...],
-                food_mask: int,
-                food_cnt: int,
-                cap_mask: int,
-                cap_cnt: int,
-                score: int,
-                caught: bool,
-                agent_index: int,
-                depth_left: int,
-                a: float,
-                b: float,
-            ) -> float:
-                nonlocal nodes, cutoffs
-                nodes += 1
-                if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
-                    raise SearchTimeout()
-
-                if caught or food_cnt == 0 or depth_left == 0:
-                    return eval_fast(
-                        food_rings, dist_table, active_pen, scared_bonus,
-                        pac_idx, g_idxs, timers, food_mask, food_cnt, cap_cnt, score, caught,
-                    )
-
-                next_agent = agent_index + 1
-                if next_agent == n_agents:
-                    next_agent = 0
-                    next_depth = depth_left - 1
-                else:
-                    next_depth = depth_left
-
-                if agent_index == 0:
-                    v = -inf
-                    for npac in pac_next_idxs[pac_idx]:
-                        p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
-                            npac, g_idxs, spawn_idxs, timers, full_scared,
-                            food_mask, food_cnt, cap_mask, cap_cnt, score,
-                        )
-                        cv = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth, a, b)
-                        if cv > v:
-                            v = cv
-                        if v >= b:
-                            cutoffs += 1
-                            return v
-                        if v > a:
-                            a = v
-                    return v
-                else:
-                    g_i = agent_index - 1
-                    v = inf
-                    if next_depth == 0:
-                        f_bonus = _food_bonus_fast(food_rings, pac_idx, food_mask) if food_mask else 0.0
-                        for ng in ghost_next_idxs[g_idxs[g_i]]:
-                            nodes += 1
-                            if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
-                                raise SearchTimeout()
-                            g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
-                            cv = eval_fast(
-                                food_rings, dist_table, active_pen, scared_bonus,
-                                pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
-                            )
-                            if cv < v:
-                                v = cv
-                            if v <= a:
-                                cutoffs += 1
-                                return v
-                            if v < b:
-                                b = v
-                        return v
-                    for ng in ghost_next_idxs[g_idxs[g_i]]:
-                        g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
-                        cv = search_ab(pac_idx, g2, t2, food_mask, food_cnt, cap_mask, cap_cnt, s2, c2, next_agent, next_depth, a, b)
-                        if cv < v:
-                            v = cv
-                        if v <= a:
-                            cutoffs += 1
-                            return v
-                        if v < b:
-                            b = v
-                    return v
-        else:
-            def search_ab(
-                pac_idx: int,
-                g_idxs: Tuple[int, ...],
-                timers: Tuple[int, ...],
-                food_mask: int,
-                food_cnt: int,
-                cap_mask: int,
-                cap_cnt: int,
-                score: int,
-                caught: bool,
-                agent_index: int,
-                depth_left: int,
-                a: float,
-                b: float,
-            ) -> float:
-                nonlocal nodes, cutoffs
-                nodes += 1
-                if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
-                    raise SearchTimeout()
-
-                if caught or food_cnt == 0 or depth_left == 0:
-                    return eval_fast(
-                        food_rings, dist_table, active_pen, scared_bonus,
-                        pac_idx, g_idxs, timers, food_mask, food_cnt, cap_cnt, score, caught,
-                    )
-
-                next_agent = agent_index + 1
-                if next_agent == n_agents:
-                    next_agent = 0
-                    next_depth = depth_left - 1
-                else:
-                    next_depth = depth_left
-
-                if agent_index == 0:
-                    children = []
-                    for npac in pac_next_idxs[pac_idx]:
-                        p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = step_pac(
-                            npac, g_idxs, spawn_idxs, timers, full_scared,
-                            food_mask, food_cnt, cap_mask, cap_cnt, score,
-                        )
-                        ev = eval_fast(
-                            food_rings, dist_table, active_pen, scared_bonus,
-                            p2, g2, t2, fm2, fc2, cc2, s2, c2,
-                        )
-                        children.append((ev, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2))
-                    if len(children) > 1:
-                        children.sort(key=key0, reverse=True)
-                    v = -inf
-                    for _, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 in children:
-                        cv = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, next_agent, next_depth, a, b)
-                        if cv > v:
-                            v = cv
-                        if v >= b:
-                            cutoffs += 1
-                            return v
-                        if v > a:
-                            a = v
-                    return v
-                else:
-                    g_i = agent_index - 1
-                    f_bonus = _food_bonus_fast(food_rings, pac_idx, food_mask) if food_mask else 0.0
-                    g_moves = ghost_next_idxs[g_idxs[g_i]]
-                    if next_depth == 0:
-                        # Last ghost at bottom ply: children's Eval(s) ARE their exact leaf values
-                        evs = []
-                        for ng in g_moves:
-                            g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
-                            evs.append(
-                                eval_fast(
-                                    food_rings, dist_table, active_pen, scared_bonus,
-                                    pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
-                                )
-                            )
-                        if len(evs) > 1:
-                            evs.sort()
-                        v = inf
-                        for cv in evs:
-                            nodes += 1
-                            if has_deadline and (nodes & 255) == 0 and perf() >= deadline:  # type: ignore[operator]
-                                raise SearchTimeout()
-                            if cv < v:
-                                v = cv
-                            if v <= a:
-                                cutoffs += 1
-                                return v
-                            if v < b:
-                                b = v
-                        return v
-
-                    children_g = []
-                    for ng in g_moves:
-                        g2, t2, s2, c2 = step_ghost(g_i, ng, pac_idx, g_idxs, spawn_idxs, timers, score)
-                        ev = eval_fast(
-                            food_rings, dist_table, active_pen, scared_bonus,
-                            pac_idx, g2, t2, food_mask, food_cnt, cap_cnt, s2, c2, f_bonus,
-                        )
-                        children_g.append((ev, g2, t2, s2, c2))
-                    if len(children_g) > 1:
-                        children_g.sort(key=key0)
-                    v = inf
-                    for _, g2, t2, s2, c2 in children_g:
-                        cv = search_ab(pac_idx, g2, t2, food_mask, food_cnt, cap_mask, cap_cnt, s2, c2, next_agent, next_depth, a, b)
-                        if cv < v:
-                            v = cv
-                        if v <= a:
-                            cutoffs += 1
-                            return v
-                        if v < b:
-                            b = v
-                    return v
 
         first_next_agent = 1 % n_agents
         first_depth = self.depth - 1 if first_next_agent == 0 else self.depth
@@ -1279,19 +1701,213 @@ class AlphaBetaAgent:
                 state._food_mask, state._food_count, state._cap_mask, state._cap_count, state.score,
             )
             ev = (
-                eval_fast(food_rings, dist_table, active_pen, scared_bonus, p2, g2, t2, fm2, fc2, cc2, s2, c2)
+                eval_fast(
+                    geom.food_rings, geom.dist_table, geom.active_pen_table, geom.scared_bonus_table,
+                    p2, g2, t2, fm2, fc2, cc2, s2, c2,
+                )
                 if ordering
                 else 0.0
             )
             root_children.append((ev, action, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2))
         if ordering and len(root_children) > 1:
-            root_children.sort(key=key0, reverse=True)
+            root_children.sort(key=_KEY0, reverse=True)
+
+        use_ybwc = (
+            self.workers > 1
+            and CPU_COUNT > 1
+            and len(root_children) > 2
+            and ((n_ghosts >= 2 and self.depth >= 4) or (n_ghosts == 1 and self.depth >= 6))
+        )
+
+        if use_ybwc:
+            # Young Brothers Wait Concept (YBWC):
+            # 1) Search the first (best-ordered) root child first to establish a tight alpha.
+            #    Since alpha = -inf on Root Child 0, no alpha cutoff is possible at its ghost
+            #    plies; for deep trees (d >= 5 on 2-ghost or d >= 6 on 1-ghost), we also apply
+            #    YBWC across Root Child 0's ghost replies after the PV leaf sets beta.
+            try:
+                if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                    raise SearchCancelled(0, 0)
+                if has_deadline and perf() >= deadline:  # type: ignore[operator]
+                    raise SearchTimeout(0, 0)
+                _, act0, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 = root_children[0]
+                pool = get_process_pool(self.workers)
+
+                deep_pv_split = (
+                    (not c2)
+                    and fc2 > 0
+                    and ((n_ghosts == 2 and self.depth >= 5) or (n_ghosts == 1 and self.depth >= 6))
+                )
+                if deep_pv_split:
+                    # Expand Ghost 1 (and Ghost 2 for 2-ghost) under Root Child 0 (alpha = -inf)
+                    nodes += 1  # Ghost 1 MIN node
+                    f_bonus0 = _food_bonus_fast(geom.food_rings, p2, fm2) if fm2 else 0.0
+                    g1_list = []
+                    for ng1 in geom.ghost_next_idxs[g2[0]]:
+                        g3, t3, s3, c3 = _step_ghost_prim(0, ng1, p2, g2, spawn_idxs, t2, s2)
+                        ev1 = (
+                            eval_fast(
+                                geom.food_rings, geom.dist_table, geom.active_pen_table,
+                                geom.scared_bonus_table, p2, g3, t3, fm2, fc2, cc2, s3, c3, f_bonus0,
+                            )
+                            if ordering
+                            else 0.0
+                        )
+                        g1_list.append((ev1, g3, t3, s3, c3))
+                    if ordering and len(g1_list) > 1:
+                        g1_list.sort(key=_KEY0)
+
+                    pv_tasks: List[Tuple[int, Tuple[int, ...], Tuple[int, ...], int, bool, int, int]] = []
+                    direct_pv_min = inf
+                    if n_ghosts == 2:
+                        for _, g3, t3, s3, c3 in g1_list:
+                            nodes += 1  # Ghost 2 MIN node
+                            if c3 or fc2 == 0:
+                                ev_t = eval_fast(
+                                    geom.food_rings, geom.dist_table, geom.active_pen_table,
+                                    geom.scared_bonus_table, p2, g3, t3, fm2, fc2, cc2, s3, c3, f_bonus0,
+                                )
+                                if ev_t < direct_pv_min:
+                                    direct_pv_min = ev_t
+                                continue
+                            g2_list = []
+                            for ng2 in geom.ghost_next_idxs[g3[1]]:
+                                g4, t4, s4, c4 = _step_ghost_prim(1, ng2, p2, g3, spawn_idxs, t3, s3)
+                                ev2 = (
+                                    eval_fast(
+                                        geom.food_rings, geom.dist_table, geom.active_pen_table,
+                                        geom.scared_bonus_table, p2, g4, t4, fm2, fc2, cc2, s4, c4, f_bonus0,
+                                    )
+                                    if ordering
+                                    else 0.0
+                                )
+                                g2_list.append((ev2, g4, t4, s4, c4))
+                            if ordering and len(g2_list) > 1:
+                                g2_list.sort(key=_KEY0)
+                            for _, g4, t4, s4, c4 in g2_list:
+                                pv_tasks.append((p2, g4, t4, s4, c4, 0, self.depth - 1))
+                    else:
+                        for _, g3, t3, s3, c3 in g1_list:
+                            pv_tasks.append((p2, g3, t3, s3, c3, 0, self.depth - 1))
+
+                    val0 = direct_pv_min
+                    pv_beta = direct_pv_min
+                    if pv_tasks:
+                        # Search PV branch 0 first to tighten beta
+                        tp0 = pv_tasks[0]
+                        v_first, nf, cf = _alphabeta_search_core(
+                            geom, spawn_idxs, tp0[0], tp0[1], tp0[2], fm2, fc2, cm2, cc2,
+                            tp0[3], tp0[4], tp0[5], tp0[6], -inf, pv_beta, ordering, deadline, cancel_event,
+                        )
+                        nodes += nf
+                        cutoffs += cf
+                        if v_first < val0:
+                            val0 = v_first
+                        if val0 < pv_beta:
+                            pv_beta = val0
+
+                        # Search remaining ghost-ply branches in parallel across all cores!
+                        if len(pv_tasks) > 1:
+                            rem = (deadline - perf()) if has_deadline else None
+                            if rem is not None and rem <= 0.0:
+                                raise SearchTimeout(nodes, cutoffs)
+                            pv_futs = []
+                            for tp in pv_tasks[1:]:
+                                payload = (
+                                    geom.width, geom.height, geom.walls, spawn_idxs,
+                                    tp[0], tp[1], tp[2], fm2, fc2, cm2, cc2, tp[3], tp[4],
+                                    tp[5], tp[6], -inf, pv_beta, ordering, rem,
+                                )
+                                pv_futs.append(pool.submit(_alphabeta_subtree_worker, payload))
+                            _wait_futures_interruptible(pv_futs, deadline, cancel_event)
+                            timed_out = False
+                            for fut in pv_futs:
+                                st_code, v_sub, n_sub, c_sub = fut.result()
+                                nodes += n_sub
+                                cutoffs += c_sub
+                                if st_code == "TIMEOUT":
+                                    timed_out = True
+                                elif v_sub < val0:
+                                    val0 = v_sub
+                            if timed_out:
+                                raise SearchTimeout(nodes, cutoffs)
+                else:
+                    val0, n0, c0 = _alphabeta_search_core(
+                        geom, spawn_idxs, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2,
+                        first_next_agent, first_depth, alpha, beta, ordering, deadline, cancel_event,
+                    )
+                    nodes += n0
+                    cutoffs += c0
+
+                best_val = val0
+                best_action = act0
+                alpha = max(alpha, best_val)
+
+                # 2) Search all remaining root siblings in parallel across worker processes.
+                rem = (deadline - perf()) if has_deadline else None
+                if rem is not None and rem <= 0.0:
+                    raise SearchTimeout(nodes, cutoffs)
+                sib_futs = []
+                for _, act_i, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 in root_children[1:]:
+                    payload = (
+                        geom.width, geom.height, geom.walls, spawn_idxs,
+                        p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2,
+                        first_next_agent, first_depth, alpha, beta, ordering, rem,
+                    )
+                    sib_futs.append((act_i, pool.submit(_alphabeta_subtree_worker, payload)))
+
+                futs_only = [f for _, f in sib_futs]
+                _wait_futures_interruptible(futs_only, deadline, cancel_event)
+                timed_out = False
+                for act_i, fut in sib_futs:
+                    st_code, val_i, n_i, c_i = fut.result()
+                    nodes += n_i
+                    cutoffs += c_i
+                    if st_code == "TIMEOUT":
+                        timed_out = True
+                    elif val_i > best_val:
+                        best_val = val_i
+                        best_action = act_i
+                if timed_out:
+                    raise SearchTimeout(nodes, cutoffs)
+            except SearchTimeout as exc:
+                if exc.nodes > nodes:
+                    nodes = exc.nodes
+                if exc.cutoffs > cutoffs:
+                    cutoffs = exc.cutoffs
+                self.nodes_expanded = nodes
+                self.cutoffs = cutoffs
+                raise SearchTimeout(nodes, cutoffs) from None
+            except SearchCancelled:
+                self.nodes_expanded = nodes
+                self.cutoffs = cutoffs
+                raise SearchCancelled(nodes, cutoffs) from None
+            finally:
+                self.nodes_expanded = nodes
+                self.cutoffs = cutoffs
+            return best_action, best_val, self.nodes_expanded
 
         try:
             for _, action, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2 in root_children:
+                if has_cancel and cancel_event.is_set():  # type: ignore[union-attr]
+                    raise SearchCancelled(nodes, cutoffs)
                 if has_deadline and perf() >= deadline:  # type: ignore[operator]
-                    raise SearchTimeout()
-                val = search_ab(p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2, first_next_agent, first_depth, alpha, beta)
+                    raise SearchTimeout(nodes, cutoffs)
+                try:
+                    val, sn, sc = _alphabeta_search_core(
+                        geom, spawn_idxs, p2, g2, t2, fm2, fc2, cm2, cc2, s2, c2,
+                        first_next_agent, first_depth, alpha, beta, ordering, deadline, cancel_event,
+                    )
+                    nodes += sn
+                    cutoffs += sc
+                except SearchTimeout as exc:
+                    nodes += exc.nodes
+                    cutoffs += exc.cutoffs
+                    raise SearchTimeout(nodes, cutoffs) from None
+                except SearchCancelled as exc:
+                    nodes += exc.nodes
+                    cutoffs += exc.cutoffs
+                    raise SearchCancelled(nodes, cutoffs) from None
                 if val > best_val:
                     best_val = val
                     best_action = action
