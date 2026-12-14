@@ -1830,30 +1830,59 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .sb-left, .sb-right { display: flex; align-items: center; gap: 16px; overflow: hidden; white-space: nowrap; }
   .sb-msg { overflow: hidden; text-overflow: ellipsis; }
+
+  /* Top-Level Simple vs. Advanced Mode Toggle */
+  body.mode-simple .adv-only { display: none !important; }
+  .mode-switch {
+    display: inline-flex;
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+  .mode-btn {
+    background: transparent;
+    color: var(--ink-secondary);
+    border: none;
+    border-right: 1px solid var(--border);
+    height: 26px;
+    padding: 0 10px;
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mode-btn:last-child { border-right: none; }
+  .mode-btn:hover:not(.active) { background: var(--surface-alt); color: var(--ink); }
+  .mode-btn.active { background: var(--accent); color: #ffffff; }
 </style>
 </head>
-<body>
+<body class="mode-simple">
 
 <header class="app-header">
   <div class="header-top">
     <div class="app-title">
       <h1>Pac-Man Adversarial Search</h1>
-      <span>Standard Minimax vs. Alpha-Beta Pruning &bull; Local Python 3 Analyzer</span>
+      <span>Standard Minimax vs. Alpha-Beta Pruning<span class="adv-only"> &bull; Local Python 3 Analyzer</span></span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
-      <span class="tag info" id="cpu-badge">Multi-Core</span>
+      <span class="tag info adv-only" id="cpu-badge">Multi-Core</span>
+      <div class="mode-switch" role="group" aria-label="Display Mode" title="Simple Mode shows only M01/M02 and Ch. 5 course content. Advanced Mode unlocks multi-core YBWC, deep search (d=5-8), Saved Presets, Defense Quiz, and Run Tracker.">
+        <button class="mode-btn active" id="btn-mode-simple" type="button">Simple</button>
+        <button class="mode-btn" id="btn-mode-advanced" type="button">Advanced</button>
+      </div>
       <button class="btn sm" id="theme-btn">Dark Mode (VS 2019)</button>
     </div>
   </div>
   <nav class="pivot-bar" role="tablist">
-    <button class="tab-btn active" data-tab="play">Play &amp; Plot</button>
-    <button class="tab-btn" data-tab="parallel">Parallel Sim (All 3)</button>
-    <button class="tab-btn" data-tab="compare">Compare (Role 1)</button>
-    <button class="tab-btn" data-tab="explain">Minimax Eval (Role 2)</button>
-    <button class="tab-btn" data-tab="trace">Alpha-Beta Tracer (Role 3A)</button>
-    <button class="tab-btn" data-tab="race">100 ms Race (Role 3B)</button>
-    <button class="tab-btn" data-tab="bench">Benchmarks &amp; Quiz</button>
-    <button class="tab-btn" data-tab="rules">Rules &amp; Research</button>
+    <button class="tab-btn active" data-tab="play" data-simple="Play" data-adv="Play &amp; Plot">Play</button>
+    <button class="tab-btn" data-tab="parallel" data-simple="Parallel Sim (All 3)" data-adv="Parallel Sim (All 3)">Parallel Sim (All 3)</button>
+    <button class="tab-btn" data-tab="compare" data-simple="Compare" data-adv="Compare (Role 1)">Compare</button>
+    <button class="tab-btn" data-tab="explain" data-simple="Minimax Eval" data-adv="Minimax Eval (Role 2)">Minimax Eval</button>
+    <button class="tab-btn" data-tab="trace" data-simple="Alpha-Beta Tracer" data-adv="Alpha-Beta Tracer (Role 3A)">Alpha-Beta Tracer</button>
+    <button class="tab-btn" data-tab="race" data-simple="100 ms Race" data-adv="100 ms Race (Role 3B)">100 ms Race</button>
+    <button class="tab-btn" data-tab="bench" data-simple="Results (RQ1-RQ3)" data-adv="Benchmarks &amp; Quiz">Results (RQ1-RQ3)</button>
+    <button class="tab-btn" data-tab="rules" data-simple="Game Rules &amp; PEAS" data-adv="Rules &amp; Research">Game Rules &amp; PEAS</button>
   </nav>
 </header>
 
@@ -1887,7 +1916,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="field"><label for="play-seed">Seed</label><input id="play-seed" type="number" value="42" style="width:72px"></div>
       <div class="field"><label for="play-steps">Max Steps</label><input id="play-steps" type="number" min="5" max="500" value="80" style="width:78px"></div>
-      <div class="field">
+      <div class="field adv-only">
         <label for="play-timeout">Timeout</label>
         <select id="play-timeout" style="width:94px">
           <option value="12">12 s</option>
@@ -1898,10 +1927,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
       <button class="btn primary" id="btn-run-play">Run Simulation</button>
       <button class="btn" id="btn-cancel-play" disabled>Cancel</button>
-      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Enable YBWC multi-core parallelism for Alpha-Beta at depth 4+ (exact same root value; Minimax automatically uses all CPU cores at depth 4+ with bit-exact node count).">
+      <label class="muted adv-only" style="display:flex;align-items:center;gap:5px;height:30px;" title="Enable YBWC multi-core parallelism for Alpha-Beta at depth 4+ (exact same root value; Minimax automatically uses all CPU cores at depth 4+ with bit-exact node count).">
         <input type="checkbox" id="play-ybwc"> <span id="play-ybwc-lbl">Parallel AB (YBWC)</span>
       </label>
-      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Bypass saved_runs cache and recompute fresh on CPU (overwrites saved preset for this config).">
+      <label class="muted adv-only" style="display:flex;align-items:center;gap:5px;height:30px;" title="Bypass saved_runs cache and recompute fresh on CPU (overwrites saved preset for this config).">
         <input type="checkbox" id="play-force-rerun"> Force Re-run
       </label>
       <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
@@ -1909,7 +1938,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </label>
     </div>
 
-    <div class="preset-strip">
+    <div class="preset-strip adv-only">
       <strong>Saved Presets</strong>
       <select id="play-preset-select"><option value="">(No saved Play presets yet - runs auto-save to saved_runs/)</option></select>
       <button class="btn sm primary" id="btn-play-preset-load">Load</button>
@@ -1974,7 +2003,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <details class="help-details" open>
+    <details class="help-details adv-only" open>
       <summary>
         <span>Metric Explanations &amp; Exact Formulas (Outcome / CAP, Score, Move, Nodes, Cutoffs, Avg ms/Move)</span>
         <span class="muted">Click to collapse / expand &bull; See Rules &amp; Research tab for full game rules</span>
@@ -2046,7 +2075,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="field"><label for="par-seed">Shared Seed</label><input id="par-seed" type="number" value="42" style="width:72px"></div>
       <div class="field"><label for="par-steps">Max Steps</label><input id="par-steps" type="number" min="5" max="500" value="80" style="width:78px"></div>
-      <div class="field">
+      <div class="field adv-only">
         <label for="par-timeout">Timeout</label>
         <select id="par-timeout" style="width:94px">
           <option value="8">8 s</option>
@@ -2057,10 +2086,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
       <button class="btn primary" id="btn-run-parallel">Run All 3 in Parallel</button>
       <button class="btn" id="btn-cancel-parallel" disabled>Cancel</button>
-      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="All 3 algorithms always run concurrently across CPU cores, and Minimax automatically splits across all cores at depth 4+ with bit-exact node count. Check this to also split Alpha-Beta across cores via YBWC (exact root value; off by default for strict textbook sequential node counts).">
+      <label class="muted adv-only" style="display:flex;align-items:center;gap:5px;height:30px;" title="All 3 algorithms always run concurrently across CPU cores, and Minimax automatically splits across all cores at depth 4+ with bit-exact node count. Check this to also split Alpha-Beta across cores via YBWC (exact root value; off by default for strict textbook sequential node counts).">
         <input type="checkbox" id="par-ybwc"> <span id="par-ybwc-lbl">Parallel AB (YBWC)</span>
       </label>
-      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Bypass saved_runs cache and recompute fresh on CPU (overwrites saved preset for this config).">
+      <label class="muted adv-only" style="display:flex;align-items:center;gap:5px;height:30px;" title="Bypass saved_runs cache and recompute fresh on CPU (overwrites saved preset for this config).">
         <input type="checkbox" id="par-force-rerun"> Force Re-run
       </label>
       <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
@@ -2068,7 +2097,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </label>
     </div>
 
-    <div class="preset-strip">
+    <div class="preset-strip adv-only">
       <strong>Saved Presets</strong>
       <select id="par-preset-select"><option value="">(No saved Parallel presets yet - runs auto-save to saved_runs/)</option></select>
       <button class="btn sm primary" id="btn-par-preset-load">Load</button>
@@ -2438,7 +2467,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   <!-- ==================== TAB 6: BENCHMARKS & QUIZ ==================== -->
   <section class="panel" id="tab-bench">
-    <div class="cmd-strip" style="align-items:center;">
+    <div class="cmd-strip adv-only" style="align-items:center;">
       <button class="btn primary" id="btn-run-bench">Re-Run Full Benchmark Suite (~40s)</button>
       <span id="bench-status" class="muted">Loaded verified benchmark data from <code>results.json</code>.</span>
     </div>
@@ -2462,7 +2491,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <div class="section-box">
+    <div class="section-box adv-only">
       <div class="section-head">
         <span>All-Roles Oral Defense Practice Bank (20 Questions)</span>
         <span style="display:flex;gap:8px;align-items:center;">
@@ -2539,7 +2568,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <div class="section-box">
+    <div class="section-box adv-only">
       <div class="section-head"><span>3. Complete Web UI Metrics Reference &amp; Calculation Formulas</span></div>
       <div class="section-body" style="padding:0;">
         <div style="overflow-x:auto;">
@@ -2595,7 +2624,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <div class="section-box">
+    <div class="section-box adv-only">
       <div class="section-head">
         <span>4. Academic Research Alignment Verification (10 Cited Sources)</span>
         <span class="tag ok">0 / 36 Root Value Mismatches (Depths 1-3)</span>
@@ -2675,7 +2704,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
-    <div class="section-box">
+    <div class="section-box adv-only">
       <div class="section-head"><span>5. Transparently Documented Modeling Notes (See RESEARCH_VERIFICATION.md)</span></div>
       <div class="section-body">
         <p style="margin-top:0;">This simulator implements the complete multi-agent PEAS environment (including <code>Stop</code>, power capsules <code>o</code>, and per-ghost scared timers) while keeping branch pruning as the sole difference between System A and System B:</p>
@@ -2689,7 +2718,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </section>
 
   <!-- ==================== SESSION RUN TRACKER ==================== -->
-  <section class="section-box" style="margin-top:16px;">
+  <section class="section-box adv-only" style="margin-top:16px;">
     <div class="section-head">
       <span>Session Run Tracker (Saved Automatically in Browser)</span>
       <span style="display:flex;gap:6px;">
@@ -2713,7 +2742,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </section>
 
   <!-- ==================== CREDITS & REFERENCES ==================== -->
-  <section class="section-box">
+  <section class="section-box adv-only">
     <div class="section-head"><span>Credits, Attribution &amp; Academic References (See REFERENCES.md)</span></div>
     <div class="section-body">
       <ul class="credits-list" id="credits-list"></ul>
@@ -2727,7 +2756,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <span class="sb-msg" id="sb-msg">Ready.</span>
   </div>
   <div class="sb-right">
-    <span id="sb-mode">Play &amp; Plot</span>
+    <span id="sb-mode">Play</span>
     <span id="sb-host">localhost</span>
   </div>
 </footer>
@@ -2736,6 +2765,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 (function() {
   const $ = id => document.getElementById(id);
   let META = null;
+  let uiMode = "simple";
   let playData = null, playIdx = 0, playTimer = null;
   let parData = null, parIdx = 0, parTimer = null;
   let cmpData = null;
@@ -3069,6 +3099,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
     } catch (e) {}
   }
 
+  function updatePlayCfgLine() {
+    if (!playData) {
+      $("play-cfg-line").textContent = uiMode === "simple"
+        ? "Config: idle (select settings and click Run Simulation)"
+        : "Config: idle (select settings and click Run Simulation or Load a preset)";
+      return;
+    }
+    const s = playData.summary;
+    const pm = playData.preset_meta || null;
+    const playMax = pm && pm.config && pm.config.max_steps ? pm.config.max_steps : $("play-steps").value;
+    const agMap = { minimax: "Standard Minimax", alphabeta: "Alpha-Beta (Default)", alphabeta_ordered: "Alpha-Beta (Ordered)" };
+    if (uiMode === "simple") {
+      $("play-cfg-line").textContent = `${s.maze} | ${agMap[s.agent] || s.agent} | d=${s.depth} | ${s.ghost_policy} | seed=${s.seed} | max=${playMax}`;
+      return;
+    }
+    const playYbwc = pm && pm.config ? !!pm.config.parallel_ab : $("play-ybwc").checked;
+    const playSrc = (pm && pm.from_preset) ? "CACHED PRESET" : `LIVE (${s.total_ms} ms)`;
+    const playExec = s.agent === "minimax"
+      ? `${s.workers_used || 1}-core MM`
+      : `${s.agent === "alphabeta_ordered" ? "Ord+" : ""}${playYbwc ? "YBWC" : "Seq"}`;
+    $("play-cfg-line").textContent = `${s.maze} | d=${s.depth} | ${s.ghost_policy} | seed=${s.seed} | max=${playMax} | ${playExec} | ${playSrc}`;
+  }
+
   function applyPlayResult(data) {
     playData = data;
     $("play-scrubber").max = playData.frames.length - 1;
@@ -3099,19 +3152,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       pbadge.textContent = "LIVE RUN";
     }
 
-    const playYbwc = pm && pm.config ? !!pm.config.parallel_ab : $("play-ybwc").checked;
-    const playMax = pm && pm.config && pm.config.max_steps ? pm.config.max_steps : $("play-steps").value;
-    const playSrc = (pm && pm.from_preset) ? "CACHED PRESET" : `LIVE (${s.total_ms} ms)`;
-    const playExec = s.agent === "minimax"
-      ? `${s.workers_used || 1}-core MM`
-      : `${s.agent === "alphabeta_ordered" ? "Ord+" : ""}${playYbwc ? "YBWC" : "Seq"}`;
-    $("play-cfg-line").textContent = `${s.maze} | d=${s.depth} | ${s.ghost_policy} | seed=${s.seed} | max=${playMax} | ${playExec} | ${playSrc}`;
-
+    updatePlayCfgLine();
     renderPlayFrame(0);
     const outLabel = s.cancelled ? "CANCELLED" : (s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")));
     const srcTag = (pm && pm.from_preset) ? " [Preset]" : "";
     addLog("Play" + srcTag, s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${outLabel} | Score=${s.score} (${s.steps} steps)`);
-    if (pm && pm.from_preset) {
+    if (uiMode === "simple") {
+      setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${outLabel}, Score ${s.score}, ${s.total_nodes.toLocaleString()} nodes).`);
+    } else if (pm && pm.from_preset) {
       setStatus(`Loaded preset "${pm.label}" instantly (${s.steps} steps, ${outLabel}, Score ${s.score}).`);
     } else {
       setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${outLabel}, Score ${s.score}, ${s.total_nodes.toLocaleString()} nodes; auto-saved).`);
@@ -3133,24 +3181,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
     activePlayRunId = runId;
     btn.disabled = true; btn.textContent = "Running...";
     cbtn.disabled = false;
-    setStatus($("play-force-rerun").checked ? "Recomputing live multi-core Pac-Man simulation..." : "Checking saved_runs cache / running live simulation...");
+    const isSimple = uiMode === "simple";
+    setStatus(isSimple
+      ? "Running live Pac-Man simulation..."
+      : ($("play-force-rerun").checked ? "Recomputing live multi-core Pac-Man simulation..." : "Checking saved_runs cache / running live simulation..."));
     try {
+      const reqDepth = parseInt($("play-depth").value);
+      const reqSteps = parseInt($("play-steps").value);
       const data = await apiPost("/api/play", {
         run_id: runId,
         maze: $("play-maze").value,
         agent: $("play-agent").value,
-        depth: parseInt($("play-depth").value),
+        depth: isSimple ? Math.min(reqDepth, 4) : reqDepth,
         ghosts: $("play-ghosts").value,
         seed: parseInt($("play-seed").value),
-        max_steps: parseInt($("play-steps").value),
-        timeout_sec: parseFloat($("play-timeout").value),
+        max_steps: isSimple ? Math.min(reqSteps, 150) : reqSteps,
+        timeout_sec: isSimple ? 30 : parseFloat($("play-timeout").value),
         multi_core: true,
-        parallel_ab: $("play-ybwc").checked,
-        force_rerun: $("play-force-rerun").checked,
+        parallel_ab: isSimple ? false : $("play-ybwc").checked,
+        force_rerun: isSimple ? true : $("play-force-rerun").checked,
+        auto_save: isSimple ? false : true,
       });
       applyPlayResult(data);
-      const pid = data.preset_meta ? data.preset_meta.preset_id : undefined;
-      await refreshPresets(pid, undefined);
+      if (!isSimple) {
+        const pid = data.preset_meta ? data.preset_meta.preset_id : undefined;
+        await refreshPresets(pid, undefined);
+      }
     } catch (e) { setStatus("Error: " + e.message); }
     finally {
       activePlayRunId = null;
@@ -3341,6 +3397,69 @@ INDEX_HTML = r"""<!DOCTYPE html>
     try { await apiPost("/api/cancel", { run_id: activeParRunId }); } catch (e) {}
   });
 
+  function updateParallelCfgLines() {
+    if (!parData) return;
+    const cfg = parData.config;
+    const pm = parData.preset_meta || null;
+    const sMM = parData.runs.minimax.summary;
+    if (uiMode === "simple") {
+      const simpleCfg = `${cfg.maze} | d=${cfg.depth} | ${cfg.ghost_policy} | seed=${cfg.seed} | max=${cfg.max_steps}`;
+      $("par-mm-cfg").textContent = simpleCfg;
+      $("par-ab-cfg").textContent = simpleCfg;
+      $("par-ao-cfg").textContent = simpleCfg;
+      return;
+    }
+    const toTxt = cfg.timeout_sec === 0 ? "No Limit" : `${cfg.timeout_sec}s`;
+    const cpusTxt = cfg.cpu_count ? `${cfg.cpu_count}c` : "";
+    const srcTxt = (pm && pm.from_preset)
+      ? `CACHED (orig ${(cfg.wall_ms / 1000).toFixed(2)}s)`
+      : `LIVE (${(cfg.wall_ms / 1000).toFixed(2)}s)`;
+    const baseCfg = `${cfg.maze} | d=${cfg.depth} | ${cfg.ghost_policy} | seed=${cfg.seed} | max=${cfg.max_steps} | to=${toTxt}`;
+    $("par-mm-cfg").textContent = `${baseCfg} | ${sMM.workers_used || 1}c MM | ${srcTxt}`;
+    $("par-ab-cfg").textContent = `${baseCfg} | ${cfg.parallel_ab ? `YBWC(${cpusTxt})` : "Seq AB"} | ${srcTxt}`;
+    $("par-ao-cfg").textContent = `${baseCfg} | Ord+${cfg.parallel_ab ? `YBWC(${cpusTxt})` : "Seq"} | ${srcTxt}`;
+  }
+
+  function updateParallelEquivNote() {
+    if (!parData) return;
+    const cfg = parData.config;
+    const cmp = parData.comparison;
+    const sMM = parData.runs.minimax.summary;
+    const sAO = parData.runs.alphabeta_ordered.summary;
+    const eqBadge = $("par-equiv-badge");
+    const isSimple = uiMode === "simple";
+
+    if (cmp.any_cancelled) {
+      eqBadge.className = "tag warn";
+      eqBadge.textContent = "CANCELLED BY USER";
+      $("par-equiv-note").textContent = isSimple
+        ? "Stopped early on user cancel. All completed steps remain inspectable below."
+        : `Stopped early on user cancel after ${cfg.wall_ms} ms wall-clock time. All steps completed before cancelling remain inspectable below.`;
+    } else if (cmp.any_timed_out) {
+      eqBadge.className = "tag warn";
+      eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "TIMEOUT REACHED";
+      $("par-equiv-note").textContent = isSimple
+        ? `At depth ${cfg.depth} on ${cfg.maze}, unpruned Minimax exceeded the step time limit while Alpha-Beta continued running.`
+        : `At depth ${cfg.depth} on ${cfg.maze}, unpruned search reached the ${cfg.timeout_sec}s timeout while Alpha-Beta ran further. Raise Timeout or choose No Limit to run longer.`;
+    } else if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
+      eqBadge.className = "tag ok";
+      eqBadge.textContent = "ALL 3 IDENTICAL TRAJECTORY";
+      $("par-equiv-note").textContent = isSimple
+        ? "All 3 algorithms chose the exact same move at every step while Alpha-Beta pruned the search tree."
+        : `All 3 algorithms chose the exact same move at every step (${cfg.wall_ms} ms real wall time across ${cfg.cpu_count} CPU cores) while Alpha-Beta pruned the search tree.`;
+    } else if (cmp.first_diff_ab_def === null) {
+      eqBadge.className = "tag info";
+      eqBadge.textContent = isSimple ? "SAME OPTIMAL VALUE (TIE-BREAK)" : "EQUAL-VALUE TIE-BREAK (AB-ORD)";
+      $("par-equiv-note").textContent = isSimple
+        ? `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal move at Step ${cmp.first_diff_ab_ord} (same root V*(s)).`
+        : `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal tie-break at Step ${cmp.first_diff_ab_ord} (same root V*(s); ${cfg.wall_ms} ms real wall time).`;
+    } else {
+      eqBadge.className = "tag warn";
+      eqBadge.textContent = "CHECK TRAJECTORY";
+      $("par-equiv-note").textContent = "Trajectory differed; inspect step-by-step boards and Compare tab.";
+    }
+  }
+
   function applyParallelResult(data) {
     parData = data;
     const cfg = parData.config;
@@ -3375,15 +3494,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       pbadge.textContent = "LIVE RUN";
     }
 
-    const toTxt = cfg.timeout_sec === 0 ? "No Limit" : `${cfg.timeout_sec}s`;
-    const cpusTxt = cfg.cpu_count ? `${cfg.cpu_count}c` : "";
-    const srcTxt = (pm && pm.from_preset)
-      ? `CACHED (orig ${(cfg.wall_ms / 1000).toFixed(2)}s)`
-      : `LIVE (${(cfg.wall_ms / 1000).toFixed(2)}s)`;
-    const baseCfg = `${cfg.maze} | d=${cfg.depth} | ${cfg.ghost_policy} | seed=${cfg.seed} | max=${cfg.max_steps} | to=${toTxt}`;
-    $("par-mm-cfg").textContent = `${baseCfg} | ${sMM.workers_used || 1}c MM | ${srcTxt}`;
-    $("par-ab-cfg").textContent = `${baseCfg} | ${cfg.parallel_ab ? `YBWC(${cpusTxt})` : "Seq AB"} | ${srcTxt}`;
-    $("par-ao-cfg").textContent = `${baseCfg} | Ord+${cfg.parallel_ab ? `YBWC(${cpusTxt})` : "Seq"} | ${srcTxt}`;
+    updateParallelCfgLines();
 
     const abCutStr = cmp.ab_def_node_cut_pct !== null ? `-${cmp.ab_def_node_cut_pct}%` : "N/A (MM timeout)";
     const aoCutStr = cmp.ab_ord_node_cut_pct !== null ? `-${cmp.ab_ord_node_cut_pct}%` : "N/A (MM timeout)";
@@ -3393,28 +3504,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     $("par-ab-tag").textContent = cmp.ab_def_node_cut_pct !== null ? `${abCutStr} nodes | ${abSpdStr}` : (sAB.cancelled ? "Cancelled" : (sAB.timed_out ? "Timed out" : "Ran (MM timeout)"));
     $("par-ao-tag").textContent = cmp.ab_ord_node_cut_pct !== null ? `${aoCutStr} nodes | ${aoSpdStr}` : (sAO.cancelled ? "Cancelled" : (sAO.timed_out ? "Timed out" : "Ran (MM timeout)"));
 
-    const eqBadge = $("par-equiv-badge");
-    if (cmp.any_cancelled) {
-      eqBadge.className = "tag warn";
-      eqBadge.textContent = "CANCELLED BY USER";
-      $("par-equiv-note").textContent = `Stopped early on user cancel after ${cfg.wall_ms} ms wall-clock time. All steps completed before cancelling remain inspectable below.`;
-    } else if (cmp.any_timed_out) {
-      eqBadge.className = "tag warn";
-      eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "TIMEOUT REACHED";
-      $("par-equiv-note").textContent = `At depth ${cfg.depth} on ${cfg.maze}, unpruned search reached the ${cfg.timeout_sec}s timeout while Alpha-Beta ran further. Raise Timeout or choose No Limit to run longer.`;
-    } else if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
-      eqBadge.className = "tag ok";
-      eqBadge.textContent = "ALL 3 IDENTICAL TRAJECTORY";
-      $("par-equiv-note").textContent = `All 3 algorithms chose the exact same move at every step (${cfg.wall_ms} ms real wall time across ${cfg.cpu_count} CPU cores) while Alpha-Beta pruned the search tree.`;
-    } else if (cmp.first_diff_ab_def === null) {
-      eqBadge.className = "tag info";
-      eqBadge.textContent = "EQUAL-VALUE TIE-BREAK (AB-ORD)";
-      $("par-equiv-note").textContent = `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal tie-break at Step ${cmp.first_diff_ab_ord} (same root V*(s); ${cfg.wall_ms} ms real wall time).`;
-    } else {
-      eqBadge.className = "tag warn";
-      eqBadge.textContent = "CHECK TRAJECTORY";
-      $("par-equiv-note").textContent = "Trajectory differed; inspect step-by-step boards and Compare tab.";
-    }
+    updateParallelEquivNote();
 
     const rows = [
       { name: "System A: Standard Minimax", s: sMM, cut: "Baseline", spd: "1.00x" },
@@ -3441,7 +3531,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     renderParallelFrame(0);
     const srcTag = (pm && pm.from_preset) ? " [Preset]" : "";
     addLog("Parallel (All 3)" + srcTag, cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed}${cfg.parallel_ab ? ", YBWC" : ""})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${cfg.wall_ms}ms wall`, `${aoCutStr} nodes | ${aoSpdStr} | Score=${sAO.score}`);
-    if (pm && pm.from_preset) {
+    if (uiMode === "simple") {
+      setStatus(cmp.ab_ord_node_cut_pct !== null
+        ? `Comparison ready: AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes/move (${cmp.ab_ord_speedup}x faster) across ${sAO.steps} steps.`
+        : `Comparison ready: AB-Ordered completed ${sAO.steps} steps (Score=${sAO.score}).`);
+    } else if (pm && pm.from_preset) {
       setStatus(`Loaded preset "${pm.label}" instantly (original wall time ${cfg.wall_ms} ms; AB-Ord Score=${sAO.score}).`);
     } else {
       setStatus(cmp.ab_ord_node_cut_pct !== null
@@ -3458,25 +3552,33 @@ INDEX_HTML = r"""<!DOCTYPE html>
     activeParRunId = runId;
     btn.disabled = true; btn.textContent = "Running All 3...";
     cbtn.disabled = false;
-    setStatus($("par-force-rerun").checked
-      ? `Recomputing all 3 algorithms concurrently across ${META ? META.cpu_count : "all"} CPU cores...`
-      : `Checking saved_runs cache / running all 3 concurrently across ${META ? META.cpu_count : "all"} CPU cores...`);
+    const isSimple = uiMode === "simple";
+    setStatus(isSimple
+      ? "Running Standard Minimax, Alpha-Beta (Default), and Alpha-Beta (Ordered)..."
+      : ($("par-force-rerun").checked
+        ? `Recomputing all 3 algorithms concurrently across ${META ? META.cpu_count : "all"} CPU cores...`
+        : `Checking saved_runs cache / running all 3 concurrently across ${META ? META.cpu_count : "all"} CPU cores...`));
     try {
+      const reqDepth = parseInt($("par-depth").value);
+      const reqSteps = parseInt($("par-steps").value);
       const data = await apiPost("/api/parallel", {
         run_id: runId,
         maze: $("par-maze").value,
-        depth: parseInt($("par-depth").value),
+        depth: isSimple ? Math.min(reqDepth, 4) : reqDepth,
         ghosts: $("par-ghosts").value,
         seed: parseInt($("par-seed").value),
-        max_steps: parseInt($("par-steps").value),
-        timeout_sec: parseFloat($("par-timeout").value),
+        max_steps: isSimple ? Math.min(reqSteps, 150) : reqSteps,
+        timeout_sec: isSimple ? 30 : parseFloat($("par-timeout").value),
         multi_core: true,
-        parallel_ab: $("par-ybwc").checked,
-        force_rerun: $("par-force-rerun").checked,
+        parallel_ab: isSimple ? false : $("par-ybwc").checked,
+        force_rerun: isSimple ? true : $("par-force-rerun").checked,
+        auto_save: isSimple ? false : true,
       });
       applyParallelResult(data);
-      const pid = data.preset_meta ? data.preset_meta.preset_id : undefined;
-      await refreshPresets(undefined, pid);
+      if (!isSimple) {
+        const pid = data.preset_meta ? data.preset_meta.preset_id : undefined;
+        await refreshPresets(undefined, pid);
+      }
     } catch (e) { setStatus("Error: " + e.message); }
     finally {
       activeParRunId = null;
@@ -3941,9 +4043,46 @@ INDEX_HTML = r"""<!DOCTYPE html>
     setStatus("Exported pacman_web_tracker.csv.");
   });
 
+  function setUiMode(mode, announce) {
+    uiMode = (mode === "advanced") ? "advanced" : "simple";
+    const isSimple = uiMode === "simple";
+    document.body.classList.toggle("mode-simple", isSimple);
+    $("btn-mode-simple").classList.toggle("active", isSimple);
+    $("btn-mode-advanced").classList.toggle("active", !isSimple);
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      const nextText = isSimple ? btn.dataset.simple : btn.dataset.adv;
+      if (nextText) btn.textContent = nextText;
+      if (btn.classList.contains("active")) $("sb-mode").textContent = btn.textContent;
+    });
+
+    const limits = isSimple
+      ? { "play-depth": 4, "par-depth": 4, "cmp-depth": 4, "exp-depth": 4, "tr-depth": 3, "play-steps": 150, "par-steps": 150 }
+      : { "play-depth": 8, "par-depth": 8, "cmp-depth": 6, "exp-depth": 6, "tr-depth": 4, "play-steps": 500, "par-steps": 500 };
+    Object.entries(limits).forEach(([id, maxVal]) => {
+      const el = $(id);
+      if (!el) return;
+      el.max = String(maxVal);
+      if (isSimple && parseInt(el.value) > maxVal) el.value = String(maxVal);
+    });
+
+    updatePlayCfgLine();
+    updateParallelCfgLines();
+    updateParallelEquivNote();
+    if (announce) {
+      setStatus(isSimple
+        ? "Switched to Simple Mode (M01/M02 and Ch. 5 core view, live sequential Alpha-Beta)."
+        : `Switched to Advanced Mode (Saved Presets, deep search, ${META ? META.cpu_count : "multi"}-core YBWC, Defense Quiz, and Run Tracker unlocked).`);
+    }
+  }
+
+  $("btn-mode-simple").addEventListener("click", () => setUiMode("simple", true));
+  $("btn-mode-advanced").addEventListener("click", () => setUiMode("advanced", true));
+
   async function init() {
     loadPersist();
     renderTracker();
+    setUiMode("simple", false);
     $("sb-host").textContent = window.location.host;
     const r = await fetch("/api/meta");
     META = await r.json();
@@ -3969,7 +4108,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     renderQuiz();
 
     $("credits-list").innerHTML = META.credits.map(c => `<li>${c}</li>`).join("");
-    setStatus("Ready. Loaded 3 mazes, 20 defense questions, and verified results.json.");
+    setStatus("Ready (Simple Mode). Loaded 3 mazes and verified RQ1-RQ3 results.");
   }
   init();
 })();
