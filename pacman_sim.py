@@ -52,6 +52,7 @@ from operator import itemgetter
 import os
 from pathlib import Path
 import random
+import signal
 import sys
 import threading
 import time
@@ -753,6 +754,14 @@ _PROCESS_POOL: Optional[ProcessPoolExecutor] = None
 _POOL_WORKERS = 0
 
 
+def _init_pool_worker() -> None:
+    """Ignore Ctrl+C (SIGINT) inside worker processes so parent handles clean shutdown."""
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except Exception:
+        pass
+
+
 def get_process_pool(max_workers: Optional[int] = None) -> ProcessPoolExecutor:
     """Return a shared, lazily initialized cross-platform ProcessPoolExecutor."""
     global _PROCESS_POOL, _POOL_WORKERS
@@ -764,12 +773,12 @@ def get_process_pool(max_workers: Optional[int] = None) -> ProcessPoolExecutor:
                     _PROCESS_POOL.shutdown(wait=False, cancel_futures=True)
                 except Exception:
                     pass
-            _PROCESS_POOL = ProcessPoolExecutor(max_workers=target)
+            _PROCESS_POOL = ProcessPoolExecutor(max_workers=target, initializer=_init_pool_worker)
             _POOL_WORKERS = target
         return _PROCESS_POOL
 
 
-def shutdown_process_pool(force_kill: bool = False) -> None:
+def shutdown_process_pool(force_kill: bool = False, wait: bool = False) -> None:
     """Cleanly shut down (or forcibly terminate on Cancel) worker processes."""
     global _PROCESS_POOL, _POOL_WORKERS
     with _POOL_LOCK:
@@ -787,7 +796,7 @@ def shutdown_process_pool(force_kill: bool = False) -> None:
                 except Exception:
                     pass
     try:
-        pool.shutdown(wait=False, cancel_futures=True)
+        pool.shutdown(wait=wait and not force_kill, cancel_futures=True)
     except Exception:
         pass
 
@@ -2631,7 +2640,12 @@ def run_interactive_menu() -> None:
         print("  8. [Web GUI Visualizer]      Launch Browser Visualizer, Tree Tracer & Tracker")
         print("  0. Exit")
         print("-" * 74)
-        choice = input("Select an option (0-8): ").strip()
+        try:
+            choice = input("Select an option (0-8): ").strip()
+        except (KeyboardInterrupt, EOFError):
+            shutdown_process_pool(wait=True)
+            print("\nGoodbye!")
+            break
 
         if choice == "0":
             print("Goodbye!")
@@ -2740,4 +2754,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        shutdown_process_pool(wait=True)
+        print("\nStopped cleanly. Goodbye!")

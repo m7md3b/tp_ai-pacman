@@ -27,11 +27,14 @@ Usage:
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import os
 from pathlib import Path
 import random
+import re
 import sys
 import threading
 import time
@@ -39,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import webbrowser
 
 BASE_DIR = Path(__file__).resolve().parent
+SAVED_RUNS_DIR = BASE_DIR / "saved_runs"
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
@@ -88,6 +92,295 @@ def advance_to_offset(maze_name: str, step_offset: int, ghost_policy: str, seed:
             if state.is_terminal():
                 break
     return state
+
+
+# ----------------------------------------------------------------------------
+# 1B. SAVED SIMULATION PRESETS (.json.gz, Deterministic, Git-Friendly)
+# ----------------------------------------------------------------------------
+_PRESET_LOCK = threading.Lock()
+_PRESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+
+
+def _validate_preset_id(preset_id: str) -> str:
+    pid = (preset_id or "").strip()
+    if not _PRESET_ID_RE.match(pid) or ".." in pid:
+        raise ValueError(f"Invalid preset_id: {preset_id!r}")
+    return pid
+
+
+def _preset_path(preset_id: str) -> Path:
+    pid = _validate_preset_id(preset_id)
+    return SAVED_RUNS_DIR / f"{pid}.json.gz"
+
+
+def build_preset_id(
+    mode: str,
+    maze: str,
+    depth: int,
+    ghost_policy: str,
+    seed: int,
+    max_steps: int,
+    agent: Optional[str] = None,
+    parallel_ab: bool = False,
+) -> str:
+    ybwc = "_ybwc" if parallel_ab else ""
+    if mode == "play":
+        return f"play_{maze}_{agent or 'alphabeta_ordered'}_d{depth}_{ghost_policy}_s{seed}_m{max_steps}{ybwc}"
+    return f"parallel_{maze}_d{depth}_{ghost_policy}_s{seed}_m{max_steps}{ybwc}"
+
+
+def _default_preset_label(mode: str, cfg: Dict[str, Any]) -> str:
+    ybwc = ", YBWC" if cfg.get("parallel_ab") else ""
+    if mode == "play":
+        ag_map = {"minimax": "Minimax", "alphabeta": "AB-Def", "alphabeta_ordered": "AB-Ord"}
+        ag = ag_map.get(str(cfg.get("agent", "")), str(cfg.get("agent", "")))
+        return f"{cfg['maze']} {ag} d={cfg['depth']} ({cfg['ghost_policy']}, s={cfg['seed']}, max={cfg['max_steps']}{ybwc})"
+    return f"All 3: {cfg['maze']} d={cfg['depth']} ({cfg['ghost_policy']}, s={cfg['seed']}, max={cfg['max_steps']}{ybwc})"
+
+
+def _compact_payload(mode: str, payload: Dict[str, Any]) -> Tuple[List[List[int]], Dict[str, Any]]:
+    """Hoist static maze walls once at top level so .json.gz files stay tiny in git."""
+    walls: List[List[int]] = []
+
+    def strip_frames(frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        nonlocal walls
+        out = []
+        for fr in frames:
+            st = fr.get("state", {})
+            if not walls and "walls" in st:
+                walls = st["walls"]
+            st_slim = {k: v for k, v in st.items() if k != "walls"}
+            out.append({**fr, "state": st_slim})
+        return out
+
+    if mode == "play":
+        slim = {
+            "summary": dict(payload["summary"]),
+            "frames": strip_frames(payload["frames"]),
+        }
+    else:
+        slim_runs = {}
+        for k, r in payload["runs"].items():
+            slim_runs[k] = {
+                "summary": dict(r["summary"]),
+                "frames": strip_frames(r["frames"]),
+            }
+        slim = {
+            "config": dict(payload["config"]),
+            "runs": slim_runs,
+            "comparison": dict(payload["comparison"]),
+        }
+    return walls, slim
+
+
+def _hydrate_payload(mode: str, walls: List[List[int]], payload: Dict[str, Any]) -> Dict[str, Any]:
+    def restore_frames(frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out = []
+        for fr in frames:
+            st = dict(fr.get("state", {}))
+            st["walls"] = walls
+            out.append({**fr, "state": st})
+        return out
+
+    if mode == "play":
+        return {
+            "summary": dict(payload["summary"]),
+            "frames": restore_frames(payload["frames"]),
+        }
+    runs_out = {}
+    for k, r in payload["runs"].items():
+        runs_out[k] = {
+            "summary": dict(r["summary"]),
+            "frames": restore_frames(r["frames"]),
+        }
+    return {
+        "config": dict(payload["config"]),
+        "runs": runs_out,
+        "comparison": dict(payload["comparison"]),
+    }
+
+
+def _build_meta_summary(mode: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _tag(s: Dict[str, Any]) -> str:
+        if s.get("cancelled"):
+            return "CANCELLED"
+        if s.get("timed_out"):
+            return "TIMEOUT"
+        return "WIN" if s.get("won") else ("CAUGHT" if s.get("caught") else "CAP")
+
+    if mode == "play":
+        s = payload["summary"]
+        out = _tag(s)
+        return {
+            "outcome": out,
+            "score_text": f"Score {s['score']}",
+            "steps_text": f"{s['steps']} steps",
+            "headline": f"{out} | Score {s['score']} | {s['avg_ms_per_move']} ms/mv",
+        }
+    s_mm = payload["runs"]["minimax"]["summary"]
+    s_ab = payload["runs"]["alphabeta"]["summary"]
+    s_ao = payload["runs"]["alphabeta_ordered"]["summary"]
+    cmp_ = payload["comparison"]
+    cut = cmp_.get("ab_ord_node_cut_pct")
+    cut_s = f"-{cut}% nodes" if cut is not None else "MM timeout"
+    return {
+        "outcome": f"{_tag(s_mm)}/{_tag(s_ab)}/{_tag(s_ao)}",
+        "score_text": f"MM:{s_mm['score']} AB:{s_ab['score']} AO:{s_ao['score']}",
+        "steps_text": f"{max(s_mm['steps'], s_ab['steps'], s_ao['steps'])} steps",
+        "headline": f"{_tag(s_mm)}/{_tag(s_ao)} | AO Score {s_ao['score']} | {cut_s}",
+    }
+
+
+def _write_gzip_json(path: Path, obj: Dict[str, Any]) -> float:
+    """Atomic, deterministic (mtime=0, filename='') gzipped JSON write."""
+    SAVED_RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    tmp = path.with_suffix(".gz.tmp")
+    with open(tmp, "wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=6, mtime=0) as gz_f:
+            gz_f.write(raw)
+    os.replace(tmp, path)
+    return round(path.stat().st_size / 1024.0, 2)
+
+
+def _read_gzip_json(path: Path) -> Dict[str, Any]:
+    with gzip.open(path, "rb") as gz_f:
+        return json.loads(gz_f.read().decode("utf-8"))
+
+
+def save_preset(
+    preset_id: str,
+    mode: str,
+    cfg: Dict[str, Any],
+    payload: Dict[str, Any],
+    label: Optional[str] = None,
+    is_showcase: Optional[bool] = None,
+) -> Dict[str, Any]:
+    path = _preset_path(preset_id)
+    with _PRESET_LOCK:
+        prev_label = None
+        prev_showcase = False
+        if path.exists():
+            try:
+                prev = _read_gzip_json(path)
+                prev_label = prev.get("label")
+                prev_showcase = bool(prev.get("is_showcase", False))
+            except Exception:
+                pass
+        final_label = (label.strip() if label else None) or prev_label or _default_preset_label(mode, cfg)
+        final_showcase = prev_showcase if is_showcase is None else bool(is_showcase)
+        walls, slim_payload = _compact_payload(mode, payload)
+        doc = {
+            "schema_version": 1,
+            "preset_id": preset_id,
+            "mode": mode,
+            "label": final_label,
+            "is_showcase": final_showcase,
+            "config": cfg,
+            "meta_summary": _build_meta_summary(mode, payload),
+            "maze_walls": walls,
+            "payload": slim_payload,
+        }
+        size_kb = _write_gzip_json(path, doc)
+    return {
+        "preset_id": preset_id,
+        "mode": mode,
+        "label": final_label,
+        "is_showcase": final_showcase,
+        "config": cfg,
+        "meta_summary": doc["meta_summary"],
+        "size_kb": size_kb,
+    }
+
+
+def load_preset(preset_id: str) -> Optional[Dict[str, Any]]:
+    path = _preset_path(preset_id)
+    if not path.exists():
+        return None
+    with _PRESET_LOCK:
+        if not path.exists():
+            return None
+        doc = _read_gzip_json(path)
+        size_kb = round(path.stat().st_size / 1024.0, 2)
+    mode = doc["mode"]
+    hydrated = _hydrate_payload(mode, doc.get("maze_walls", []), doc["payload"])
+    hydrated["preset_meta"] = {
+        "from_preset": True,
+        "auto_saved": False,
+        "preset_id": doc["preset_id"],
+        "mode": mode,
+        "label": doc.get("label", doc["preset_id"]),
+        "is_showcase": bool(doc.get("is_showcase", False)),
+        "config": doc.get("config", {}),
+        "meta_summary": doc.get("meta_summary", {}),
+        "size_kb": size_kb,
+    }
+    return hydrated
+
+
+def list_saved_presets(mode_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+    if not SAVED_RUNS_DIR.exists():
+        return []
+    items: List[Dict[str, Any]] = []
+    with _PRESET_LOCK:
+        files = sorted(SAVED_RUNS_DIR.glob("*.json.gz"))
+        for f in files:
+            try:
+                doc = _read_gzip_json(f)
+                m = doc.get("mode", "")
+                if mode_filter and m != mode_filter:
+                    continue
+                items.append(
+                    {
+                        "preset_id": doc.get("preset_id", f.name[:-8]),
+                        "mode": m,
+                        "label": doc.get("label", f.name[:-8]),
+                        "is_showcase": bool(doc.get("is_showcase", False)),
+                        "config": doc.get("config", {}),
+                        "meta_summary": doc.get("meta_summary", {}),
+                        "size_kb": round(f.stat().st_size / 1024.0, 2),
+                    }
+                )
+            except Exception:
+                continue
+    items.sort(key=lambda x: (0 if x["is_showcase"] else 1, x["mode"], x["preset_id"]))
+    return items
+
+
+def api_presets_list() -> Dict[str, Any]:
+    return {"presets": list_saved_presets()}
+
+
+def api_preset_load(params: Dict[str, Any]) -> Dict[str, Any]:
+    pid = _validate_preset_id(str(params.get("preset_id", "")))
+    data = load_preset(pid)
+    if data is None:
+        raise ValueError(f"Preset not found: {pid}")
+    return data
+
+
+def api_preset_label(params: Dict[str, Any]) -> Dict[str, Any]:
+    pid = _validate_preset_id(str(params.get("preset_id", "")))
+    new_label = str(params.get("label", "")).strip()[:140]
+    if not new_label:
+        raise ValueError("Label cannot be empty")
+    path = _preset_path(pid)
+    with _PRESET_LOCK:
+        if not path.exists():
+            raise ValueError(f"Preset not found: {pid}")
+        doc = _read_gzip_json(path)
+        doc["label"] = new_label
+        size_kb = _write_gzip_json(path, doc)
+    return {"status": "ok", "preset_id": pid, "label": new_label, "size_kb": size_kb, "presets": list_saved_presets()}
+
+
+def api_preset_delete(params: Dict[str, Any]) -> Dict[str, Any]:
+    pid = _validate_preset_id(str(params.get("preset_id", "")))
+    path = _preset_path(pid)
+    with _PRESET_LOCK:
+        if path.exists():
+            path.unlink()
+    return {"status": "ok", "deleted": pid, "presets": list_saved_presets()}
 
 
 # ----------------------------------------------------------------------------
@@ -146,7 +439,27 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
     timeout_sec = float(params.get("timeout_sec", 30.0))
     multi_core = bool(params.get("multi_core", True))
     parallel_ab = bool(params.get("parallel_ab", False))
+    force_rerun = bool(params.get("force_rerun", False))
+    auto_save = bool(params.get("auto_save", True))
+    from_parallel = bool(params.get("_from_parallel", False))
     use_pool_for_seq = bool(params.get("_use_pool_for_seq", False))
+
+    play_preset_cfg = {
+        "maze": maze_name,
+        "agent": agent_kind,
+        "depth": depth,
+        "ghost_policy": ghost_policy,
+        "seed": seed,
+        "max_steps": max_steps,
+        "parallel_ab": parallel_ab,
+    }
+    play_preset_id = build_preset_id(
+        "play", maze_name, depth, ghost_policy, seed, max_steps, agent=agent_kind, parallel_ab=parallel_ab,
+    )
+    if (not from_parallel) and (not force_rerun):
+        cached = load_preset(play_preset_id)
+        if cached is not None:
+            return cached
 
     ext_cancel = params.get("_cancel_event")
     owned_run_id: Optional[str] = None
@@ -311,7 +624,15 @@ def api_play(params: Dict[str, Any]) -> Dict[str, Any]:
         "workers_used": workers if workers > 1 else (1 if not dispatch_seq_in_pool else 1),
         "warning": warning,
     }
-    return {"summary": summary, "frames": frames}
+    result = {"summary": summary, "frames": frames}
+    if (not from_parallel) and auto_save and (not cancelled) and moves_made > 0:
+        saved_meta = save_preset(play_preset_id, "play", play_preset_cfg, result)
+        result["preset_meta"] = {
+            "from_preset": False,
+            "auto_saved": True,
+            **saved_meta,
+        }
+    return result
 
 
 def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -331,6 +652,24 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     timeout_sec = float(params.get("timeout_sec", 30.0))
     multi_core = bool(params.get("multi_core", True))
     parallel_ab = bool(params.get("parallel_ab", False))
+    force_rerun = bool(params.get("force_rerun", False))
+    auto_save = bool(params.get("auto_save", True))
+
+    par_preset_cfg = {
+        "maze": maze_name,
+        "depth": depth,
+        "ghost_policy": ghost_policy,
+        "seed": seed,
+        "max_steps": max_steps,
+        "parallel_ab": parallel_ab,
+    }
+    par_preset_id = build_preset_id(
+        "parallel", maze_name, depth, ghost_policy, seed, max_steps, parallel_ab=parallel_ab,
+    )
+    if not force_rerun:
+        cached = load_preset(par_preset_id)
+        if cached is not None:
+            return cached
 
     warnings: List[str] = []
     if req_depth > max_allowed_depth:
@@ -346,6 +685,7 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
         "timeout_sec": timeout_sec,
         "multi_core": multi_core,
         "parallel_ab": parallel_ab,
+        "_from_parallel": True,
         "_use_pool_for_seq": True,
         "_cancel_event": cancel_event,
     }
@@ -417,7 +757,9 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
     scores = [s_mm["score"], s_ab["score"], s_ao["score"]]
     warning = " | ".join(warnings) if warnings else None
 
-    return {
+    any_cancelled = bool(s_mm["cancelled"] or s_ab["cancelled"] or s_ao["cancelled"])
+    any_steps = (s_mm["steps"] + s_ab["steps"] + s_ao["steps"]) > 0
+    result = {
         "config": {
             "maze": maze_name,
             "depth": depth,
@@ -437,7 +779,7 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             "ab_def_speedup": ab_def_spd,
             "ab_ord_speedup": ab_ord_spd,
             "any_timed_out": bool(s_mm["timed_out"] or s_ab["timed_out"] or s_ao["timed_out"]),
-            "any_cancelled": bool(s_mm["cancelled"] or s_ab["cancelled"] or s_ao["cancelled"]),
+            "any_cancelled": any_cancelled,
             "all_scores_equal": len(set(scores)) == 1,
             "all_outcomes_equal": len(set(outcomes)) == 1,
             "first_diff_ab_def": diff_ab_def,
@@ -445,6 +787,14 @@ def api_parallel(params: Dict[str, Any]) -> Dict[str, Any]:
             "max_frames": max(len(r["frames"]) for r in runs.values()),
         },
     }
+    if auto_save and (not any_cancelled) and any_steps:
+        saved_meta = save_preset(par_preset_id, "parallel", par_preset_cfg, result)
+        result["preset_meta"] = {
+            "from_preset": False,
+            "auto_saved": True,
+            **saved_meta,
+        }
+    return result
 
 
 def api_compare(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -972,6 +1322,7 @@ def api_meta() -> Dict[str, Any]:
 
     return {
         "cpu_count": sim.CPU_COUNT,
+        "presets": list_saved_presets(),
         "mazes": mazes_info,
         "results": results_data,
         "qa_bank": qa_list,
@@ -1195,6 +1546,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
     color: #ffffff;
     border-color: var(--accent);
     font-weight: 600;
+  }
+  .preset-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    padding: 6px 10px;
+    margin-bottom: 12px;
+    font-size: 12px;
+  }
+  .preset-strip select {
+    height: 26px;
+    font-size: 12px;
+    min-width: 280px;
+    max-width: 560px;
+    flex: 1;
   }
 
   /* Architectural Panels (Flat, Crisp 1px Border, 0px Corners) */
@@ -1519,9 +1888,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Enable YBWC multi-core parallelism for Alpha-Beta at depth 4+ (exact same root value; Minimax automatically uses all CPU cores at depth 4+ with bit-exact node count).">
         <input type="checkbox" id="play-ybwc"> <span id="play-ybwc-lbl">Parallel AB (YBWC)</span>
       </label>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Bypass saved_runs cache and recompute fresh on CPU (overwrites saved preset for this config).">
+        <input type="checkbox" id="play-force-rerun"> Force Re-run
+      </label>
       <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
         <input type="checkbox" id="opt-grid" checked> Grid &amp; Ghost Danger (d&lt;=2)
       </label>
+    </div>
+
+    <div class="preset-strip">
+      <strong>Saved Presets</strong>
+      <select id="play-preset-select"><option value="">(No saved Play presets yet - runs auto-save to saved_runs/)</option></select>
+      <button class="btn sm primary" id="btn-play-preset-load">Load</button>
+      <button class="btn sm" id="btn-play-preset-rename">Rename</button>
+      <button class="btn sm" id="btn-play-preset-del">Delete</button>
+      <span class="tag" id="play-preset-badge">AUTO-SAVE ON</span>
     </div>
 
     <div class="notice-bar" id="play-warn"></div>
@@ -1665,9 +2046,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="All 3 algorithms always run concurrently across CPU cores, and Minimax automatically splits across all cores at depth 4+ with bit-exact node count. Check this to also split Alpha-Beta across cores via YBWC (exact root value; off by default for strict textbook sequential node counts).">
         <input type="checkbox" id="par-ybwc"> <span id="par-ybwc-lbl">Parallel AB (YBWC)</span>
       </label>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;height:30px;" title="Bypass saved_runs cache and recompute fresh on CPU (overwrites saved preset for this config).">
+        <input type="checkbox" id="par-force-rerun"> Force Re-run
+      </label>
       <label class="muted" style="display:flex;align-items:center;gap:6px;margin-left:auto;height:30px;">
         <input type="checkbox" id="par-grid-opt" checked> Grid &amp; Ghost Danger (d&lt;=2)
       </label>
+    </div>
+
+    <div class="preset-strip">
+      <strong>Saved Presets</strong>
+      <select id="par-preset-select"><option value="">(No saved Parallel presets yet - runs auto-save to saved_runs/)</option></select>
+      <button class="btn sm primary" id="btn-par-preset-load">Load</button>
+      <button class="btn sm" id="btn-par-preset-rename">Rename</button>
+      <button class="btn sm" id="btn-par-preset-del">Delete</button>
+      <span class="tag" id="par-preset-badge">AUTO-SAVE ON</span>
     </div>
 
     <div class="notice-bar" id="par-warn"></div>
@@ -2623,6 +3016,82 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   let activePlayRunId = null;
   let activeParRunId = null;
+  let savedPresets = [];
+
+  function renderPresetSelects(selectedPlayId, selectedParId) {
+    const playSel = $("play-preset-select");
+    const parSel = $("par-preset-select");
+    const curPlay = selectedPlayId !== undefined ? selectedPlayId : playSel.value;
+    const curPar = selectedParId !== undefined ? selectedParId : parSel.value;
+
+    const fmtOpt = p => {
+      const pref = p.is_showcase ? "[Showcase] " : "";
+      const hl = p.meta_summary && p.meta_summary.headline ? ` | ${p.meta_summary.headline}` : "";
+      return `<option value="${p.preset_id}">${pref}${p.label}${hl} (${p.size_kb} KB)</option>`;
+    };
+
+    const playList = savedPresets.filter(p => p.mode === "play");
+    const parList = savedPresets.filter(p => p.mode === "parallel");
+    playSel.innerHTML = playList.length
+      ? playList.map(fmtOpt).join("")
+      : '<option value="">(No saved Play presets yet - runs auto-save to saved_runs/)</option>';
+    parSel.innerHTML = parList.length
+      ? parList.map(fmtOpt).join("")
+      : '<option value="">(No saved Parallel presets yet - runs auto-save to saved_runs/)</option>';
+
+    if (curPlay && playList.some(p => p.preset_id === curPlay)) playSel.value = curPlay;
+    if (curPar && parList.some(p => p.preset_id === curPar)) parSel.value = curPar;
+  }
+
+  async function refreshPresets(selectedPlayId, selectedParId) {
+    try {
+      const r = await fetch("/api/presets");
+      const data = await r.json();
+      savedPresets = data.presets || [];
+      renderPresetSelects(selectedPlayId, selectedParId);
+    } catch (e) {}
+  }
+
+  function applyPlayResult(data) {
+    playData = data;
+    $("play-scrubber").max = playData.frames.length - 1;
+    const s = playData.summary;
+    const pm = playData.preset_meta || null;
+    if (pm && pm.config) {
+      if (pm.config.maze) $("play-maze").value = pm.config.maze;
+      if (pm.config.agent) $("play-agent").value = pm.config.agent;
+      if (pm.config.depth) $("play-depth").value = pm.config.depth;
+      if (pm.config.ghost_policy) $("play-ghosts").value = pm.config.ghost_policy;
+      if (pm.config.seed !== undefined) $("play-seed").value = pm.config.seed;
+      if (pm.config.max_steps) $("play-steps").value = pm.config.max_steps;
+      $("play-ybwc").checked = !!pm.config.parallel_ab;
+    }
+    const wb = $("play-warn");
+    if (s.warning) { wb.textContent = "Notice: " + s.warning; wb.style.display = "block"; }
+    else { wb.style.display = "none"; }
+
+    const pbadge = $("play-preset-badge");
+    if (pm && pm.from_preset) {
+      pbadge.className = "tag ok";
+      pbadge.textContent = `CACHED PRESET (${pm.size_kb} KB)`;
+    } else if (pm && pm.auto_saved) {
+      pbadge.className = "tag info";
+      pbadge.textContent = `AUTO-SAVED (${pm.size_kb} KB)`;
+    } else {
+      pbadge.className = "tag";
+      pbadge.textContent = "LIVE RUN";
+    }
+
+    renderPlayFrame(0);
+    const outLabel = s.cancelled ? "CANCELLED" : (s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")));
+    const srcTag = (pm && pm.from_preset) ? " [Preset]" : "";
+    addLog("Play" + srcTag, s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${outLabel} | Score=${s.score} (${s.steps} steps)`);
+    if (pm && pm.from_preset) {
+      setStatus(`Loaded preset "${pm.label}" instantly (${s.steps} steps, ${outLabel}, Score ${s.score}).`);
+    } else {
+      setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${outLabel}, Score ${s.score}, ${s.total_nodes.toLocaleString()} nodes; auto-saved).`);
+    }
+  }
 
   $("btn-cancel-play").addEventListener("click", async () => {
     if (!activePlayRunId) return;
@@ -2639,9 +3108,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     activePlayRunId = runId;
     btn.disabled = true; btn.textContent = "Running...";
     cbtn.disabled = false;
-    setStatus("Running live multi-core Pac-Man simulation...");
+    setStatus($("play-force-rerun").checked ? "Recomputing live multi-core Pac-Man simulation..." : "Checking saved_runs cache / running live simulation...");
     try {
-      playData = await apiPost("/api/play", {
+      const data = await apiPost("/api/play", {
         run_id: runId,
         maze: $("play-maze").value,
         agent: $("play-agent").value,
@@ -2652,22 +3121,53 @@ INDEX_HTML = r"""<!DOCTYPE html>
         timeout_sec: parseFloat($("play-timeout").value),
         multi_core: true,
         parallel_ab: $("play-ybwc").checked,
+        force_rerun: $("play-force-rerun").checked,
       });
-      $("play-scrubber").max = playData.frames.length - 1;
-      const s = playData.summary;
-      const wb = $("play-warn");
-      if (s.warning) { wb.textContent = "Notice: " + s.warning; wb.style.display = "block"; }
-      else { wb.style.display = "none"; }
-      renderPlayFrame(0);
-      const outLabel = s.cancelled ? "CANCELLED" : (s.timed_out ? "TIMEOUT" : (s.won ? "WIN" : (s.caught ? "CAUGHT" : "CAP")));
-      addLog("Play", s.maze, `${s.agent} d=${s.depth} (${s.ghost_policy})`, s.total_nodes.toLocaleString(), s.total_ms, `${outLabel} | Score=${s.score} (${s.steps} steps)`);
-      setStatus(s.warning ? s.warning : `Completed ${s.steps} steps (${outLabel}, Score ${s.score}, ${s.total_nodes.toLocaleString()} nodes).`);
+      applyPlayResult(data);
+      const pid = data.preset_meta ? data.preset_meta.preset_id : undefined;
+      await refreshPresets(pid, undefined);
     } catch (e) { setStatus("Error: " + e.message); }
     finally {
       activePlayRunId = null;
       btn.disabled = false; btn.textContent = "Run Simulation";
       cbtn.disabled = true;
     }
+  });
+
+  $("btn-play-preset-load").addEventListener("click", async () => {
+    const pid = $("play-preset-select").value;
+    if (!pid) return;
+    stopPlay();
+    try {
+      const data = await apiPost("/api/presets/load", { preset_id: pid });
+      applyPlayResult(data);
+    } catch (e) { setStatus("Error loading preset: " + e.message); }
+  });
+
+  $("btn-play-preset-rename").addEventListener("click", async () => {
+    const pid = $("play-preset-select").value;
+    if (!pid) return;
+    const cur = savedPresets.find(p => p.preset_id === pid);
+    const nextLbl = prompt("Enter a readable preset label:", cur ? cur.label : pid);
+    if (!nextLbl || !nextLbl.trim()) return;
+    try {
+      const res = await apiPost("/api/presets/label", { preset_id: pid, label: nextLbl.trim() });
+      savedPresets = res.presets || [];
+      renderPresetSelects(pid, undefined);
+      setStatus(`Renamed preset to "${res.label}".`);
+    } catch (e) { setStatus("Error renaming preset: " + e.message); }
+  });
+
+  $("btn-play-preset-del").addEventListener("click", async () => {
+    const pid = $("play-preset-select").value;
+    if (!pid) return;
+    if (!confirm(`Delete saved preset "${pid}.json.gz" from saved_runs/?`)) return;
+    try {
+      const res = await apiPost("/api/presets/delete", { preset_id: pid });
+      savedPresets = res.presets || [];
+      renderPresetSelects("", undefined);
+      setStatus(`Deleted preset ${pid}.json.gz.`);
+    } catch (e) { setStatus("Error deleting preset: " + e.message); }
   });
 
   $("play-scrubber").addEventListener("input", e => { stopPlay(); renderPlayFrame(parseInt(e.target.value)); });
@@ -2816,6 +3316,105 @@ INDEX_HTML = r"""<!DOCTYPE html>
     try { await apiPost("/api/cancel", { run_id: activeParRunId }); } catch (e) {}
   });
 
+  function applyParallelResult(data) {
+    parData = data;
+    const cfg = parData.config;
+    const cmp = parData.comparison;
+    const pm = parData.preset_meta || null;
+    const sMM = parData.runs.minimax.summary;
+    const sAB = parData.runs.alphabeta.summary;
+    const sAO = parData.runs.alphabeta_ordered.summary;
+
+    if (pm && pm.config) {
+      if (pm.config.maze) $("par-maze").value = pm.config.maze;
+      if (pm.config.depth) $("par-depth").value = pm.config.depth;
+      if (pm.config.ghost_policy) $("par-ghosts").value = pm.config.ghost_policy;
+      if (pm.config.seed !== undefined) $("par-seed").value = pm.config.seed;
+      if (pm.config.max_steps) $("par-steps").value = pm.config.max_steps;
+      $("par-ybwc").checked = !!pm.config.parallel_ab;
+    }
+
+    const wb = $("par-warn");
+    if (cfg.warning) { wb.textContent = "Notice: " + cfg.warning; wb.style.display = "block"; }
+    else { wb.style.display = "none"; }
+
+    const pbadge = $("par-preset-badge");
+    if (pm && pm.from_preset) {
+      pbadge.className = "tag ok";
+      pbadge.textContent = `CACHED PRESET (${pm.size_kb} KB)`;
+    } else if (pm && pm.auto_saved) {
+      pbadge.className = "tag info";
+      pbadge.textContent = `AUTO-SAVED (${pm.size_kb} KB)`;
+    } else {
+      pbadge.className = "tag";
+      pbadge.textContent = "LIVE RUN";
+    }
+
+    const abCutStr = cmp.ab_def_node_cut_pct !== null ? `-${cmp.ab_def_node_cut_pct}%` : "N/A (MM timeout)";
+    const aoCutStr = cmp.ab_ord_node_cut_pct !== null ? `-${cmp.ab_ord_node_cut_pct}%` : "N/A (MM timeout)";
+    const abSpdStr = cmp.ab_def_speedup !== null ? `${cmp.ab_def_speedup}x` : "N/A";
+    const aoSpdStr = cmp.ab_ord_speedup !== null ? `${cmp.ab_ord_speedup}x` : "N/A";
+
+    $("par-ab-tag").textContent = cmp.ab_def_node_cut_pct !== null ? `${abCutStr} nodes | ${abSpdStr}` : (sAB.cancelled ? "Cancelled" : (sAB.timed_out ? "Timed out" : "Ran (MM timeout)"));
+    $("par-ao-tag").textContent = cmp.ab_ord_node_cut_pct !== null ? `${aoCutStr} nodes | ${aoSpdStr}` : (sAO.cancelled ? "Cancelled" : (sAO.timed_out ? "Timed out" : "Ran (MM timeout)"));
+
+    const eqBadge = $("par-equiv-badge");
+    if (cmp.any_cancelled) {
+      eqBadge.className = "tag warn";
+      eqBadge.textContent = "CANCELLED BY USER";
+      $("par-equiv-note").textContent = `Stopped early on user cancel after ${cfg.wall_ms} ms wall-clock time. All steps completed before cancelling remain inspectable below.`;
+    } else if (cmp.any_timed_out) {
+      eqBadge.className = "tag warn";
+      eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "TIMEOUT REACHED";
+      $("par-equiv-note").textContent = `At depth ${cfg.depth} on ${cfg.maze}, unpruned search reached the ${cfg.timeout_sec}s timeout while Alpha-Beta ran further. Raise Timeout or choose No Limit to run longer.`;
+    } else if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
+      eqBadge.className = "tag ok";
+      eqBadge.textContent = "ALL 3 IDENTICAL TRAJECTORY";
+      $("par-equiv-note").textContent = `All 3 algorithms chose the exact same move at every step (${cfg.wall_ms} ms real wall time across ${cfg.cpu_count} CPU cores) while Alpha-Beta pruned the search tree.`;
+    } else if (cmp.first_diff_ab_def === null) {
+      eqBadge.className = "tag info";
+      eqBadge.textContent = "EQUAL-VALUE TIE-BREAK (AB-ORD)";
+      $("par-equiv-note").textContent = `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal tie-break at Step ${cmp.first_diff_ab_ord} (same root V*(s); ${cfg.wall_ms} ms real wall time).`;
+    } else {
+      eqBadge.className = "tag warn";
+      eqBadge.textContent = "CHECK TRAJECTORY";
+      $("par-equiv-note").textContent = "Trajectory differed; inspect step-by-step boards and Compare tab.";
+    }
+
+    const rows = [
+      { name: "System A: Standard Minimax", s: sMM, cut: "Baseline", spd: "1.00x" },
+      { name: "System B1: Alpha-Beta (Default)", s: sAB, cut: abCutStr, spd: abSpdStr },
+      { name: "System B2: Alpha-Beta (Ordered)", s: sAO, cut: aoCutStr, spd: aoSpdStr },
+    ];
+    $("par-summary-tbody").innerHTML = rows.map(r => `
+      <tr>
+        <td><strong>${r.name}</strong></td>
+        <td>${outcomeTagHtml(r.s)}</td>
+        <td><code>${r.s.steps}</code></td>
+        <td><code>${r.s.score}</code></td>
+        <td><code>${r.s.total_nodes.toLocaleString()}</code></td>
+        <td><code>${r.s.avg_nodes_per_move}</code></td>
+        <td><code>${r.s.total_cutoffs.toLocaleString()}</code></td>
+        <td><code>${r.s.total_ms} ms</code></td>
+        <td><code>${r.s.avg_ms_per_move} ms</code></td>
+        <td>${r.cut === "Baseline" ? '<span class="tag">Baseline</span>' : (r.cut.startsWith("-") ? `<span class="tag ok">${r.cut}</span>` : `<span class="tag warn">${r.cut}</span>`)}</td>
+        <td><code>${r.spd}</code></td>
+      </tr>
+    `).join("");
+
+    $("par-scrubber").max = Math.max(0, cmp.max_frames - 1);
+    renderParallelFrame(0);
+    const srcTag = (pm && pm.from_preset) ? " [Preset]" : "";
+    addLog("Parallel (All 3)" + srcTag, cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed}${cfg.parallel_ab ? ", YBWC" : ""})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${cfg.wall_ms}ms wall`, `${aoCutStr} nodes | ${aoSpdStr} | Score=${sAO.score}`);
+    if (pm && pm.from_preset) {
+      setStatus(`Loaded preset "${pm.label}" instantly (original wall time ${cfg.wall_ms} ms; AB-Ord Score=${sAO.score}).`);
+    } else {
+      setStatus(cmp.ab_ord_node_cut_pct !== null
+        ? `Parallel simulation ready (${cfg.wall_ms} ms wall; auto-saved): AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes/move (${cmp.ab_ord_speedup}x faster).`
+        : `Parallel simulation ready (${cfg.wall_ms} ms wall; auto-saved): Minimax hit timeout at depth ${cfg.depth}, while AB-Ordered completed ${sAO.steps} steps (Score=${sAO.score}).`);
+    }
+  }
+
   $("btn-run-parallel").addEventListener("click", async () => {
     stopParallel();
     const btn = $("btn-run-parallel");
@@ -2824,9 +3423,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     activeParRunId = runId;
     btn.disabled = true; btn.textContent = "Running All 3...";
     cbtn.disabled = false;
-    setStatus(`Running all 3 algorithms concurrently across ${META ? META.cpu_count : "all"} CPU cores...`);
+    setStatus($("par-force-rerun").checked
+      ? `Recomputing all 3 algorithms concurrently across ${META ? META.cpu_count : "all"} CPU cores...`
+      : `Checking saved_runs cache / running all 3 concurrently across ${META ? META.cpu_count : "all"} CPU cores...`);
     try {
-      parData = await apiPost("/api/parallel", {
+      const data = await apiPost("/api/parallel", {
         run_id: runId,
         maze: $("par-maze").value,
         depth: parseInt($("par-depth").value),
@@ -2836,81 +3437,53 @@ INDEX_HTML = r"""<!DOCTYPE html>
         timeout_sec: parseFloat($("par-timeout").value),
         multi_core: true,
         parallel_ab: $("par-ybwc").checked,
+        force_rerun: $("par-force-rerun").checked,
       });
-      const cfg = parData.config;
-      const cmp = parData.comparison;
-      const sMM = parData.runs.minimax.summary;
-      const sAB = parData.runs.alphabeta.summary;
-      const sAO = parData.runs.alphabeta_ordered.summary;
-
-      const wb = $("par-warn");
-      if (cfg.warning) { wb.textContent = "Notice: " + cfg.warning; wb.style.display = "block"; }
-      else { wb.style.display = "none"; }
-
-      const abCutStr = cmp.ab_def_node_cut_pct !== null ? `-${cmp.ab_def_node_cut_pct}%` : "N/A (MM timeout)";
-      const aoCutStr = cmp.ab_ord_node_cut_pct !== null ? `-${cmp.ab_ord_node_cut_pct}%` : "N/A (MM timeout)";
-      const abSpdStr = cmp.ab_def_speedup !== null ? `${cmp.ab_def_speedup}x` : "N/A";
-      const aoSpdStr = cmp.ab_ord_speedup !== null ? `${cmp.ab_ord_speedup}x` : "N/A";
-
-      $("par-ab-tag").textContent = cmp.ab_def_node_cut_pct !== null ? `${abCutStr} nodes | ${abSpdStr}` : (sAB.cancelled ? "Cancelled" : (sAB.timed_out ? "Timed out" : "Ran (MM timeout)"));
-      $("par-ao-tag").textContent = cmp.ab_ord_node_cut_pct !== null ? `${aoCutStr} nodes | ${aoSpdStr}` : (sAO.cancelled ? "Cancelled" : (sAO.timed_out ? "Timed out" : "Ran (MM timeout)"));
-
-      const eqBadge = $("par-equiv-badge");
-      if (cmp.any_cancelled) {
-        eqBadge.className = "tag warn";
-        eqBadge.textContent = "CANCELLED BY USER";
-        $("par-equiv-note").textContent = `Stopped early on user cancel after ${cfg.wall_ms} ms wall-clock time. All steps completed before cancelling remain inspectable below.`;
-      } else if (cmp.any_timed_out) {
-        eqBadge.className = "tag warn";
-        eqBadge.textContent = sMM.timed_out && !sAO.timed_out ? "MINIMAX TIMED OUT (AB RAN)" : "TIMEOUT REACHED";
-        $("par-equiv-note").textContent = `At depth ${cfg.depth} on ${cfg.maze}, unpruned search reached the ${cfg.timeout_sec}s timeout while Alpha-Beta ran further. Raise Timeout or choose No Limit to run longer.`;
-      } else if (cmp.first_diff_ab_def === null && cmp.first_diff_ab_ord === null) {
-        eqBadge.className = "tag ok";
-        eqBadge.textContent = "ALL 3 IDENTICAL TRAJECTORY";
-        $("par-equiv-note").textContent = `All 3 algorithms chose the exact same move at every step (${cfg.wall_ms} ms real wall time across ${cfg.cpu_count} CPU cores) while Alpha-Beta pruned the search tree.`;
-      } else if (cmp.first_diff_ab_def === null) {
-        eqBadge.className = "tag info";
-        eqBadge.textContent = "EQUAL-VALUE TIE-BREAK (AB-ORD)";
-        $("par-equiv-note").textContent = `Minimax and AB-Default followed identical moves. AB-Ordered picked an alternate equal-value optimal tie-break at Step ${cmp.first_diff_ab_ord} (same root V*(s); ${cfg.wall_ms} ms real wall time).`;
-      } else {
-        eqBadge.className = "tag warn";
-        eqBadge.textContent = "CHECK TRAJECTORY";
-        $("par-equiv-note").textContent = "Trajectory differed; inspect step-by-step boards and Compare tab.";
-      }
-
-      const rows = [
-        { name: "System A: Standard Minimax", s: sMM, cut: "Baseline", spd: "1.00x" },
-        { name: "System B1: Alpha-Beta (Default)", s: sAB, cut: abCutStr, spd: abSpdStr },
-        { name: "System B2: Alpha-Beta (Ordered)", s: sAO, cut: aoCutStr, spd: aoSpdStr },
-      ];
-      $("par-summary-tbody").innerHTML = rows.map(r => `
-        <tr>
-          <td><strong>${r.name}</strong></td>
-          <td>${outcomeTagHtml(r.s)}</td>
-          <td><code>${r.s.steps}</code></td>
-          <td><code>${r.s.score}</code></td>
-          <td><code>${r.s.total_nodes.toLocaleString()}</code></td>
-          <td><code>${r.s.avg_nodes_per_move}</code></td>
-          <td><code>${r.s.total_cutoffs.toLocaleString()}</code></td>
-          <td><code>${r.s.total_ms} ms</code></td>
-          <td><code>${r.s.avg_ms_per_move} ms</code></td>
-          <td>${r.cut === "Baseline" ? '<span class="tag">Baseline</span>' : (r.cut.startsWith("-") ? `<span class="tag ok">${r.cut}</span>` : `<span class="tag warn">${r.cut}</span>`)}</td>
-          <td><code>${r.spd}</code></td>
-        </tr>
-      `).join("");
-
-      $("par-scrubber").max = Math.max(0, cmp.max_frames - 1);
-      renderParallelFrame(0);
-      addLog("Parallel (All 3)", cfg.maze, `d=${cfg.depth} (${cfg.ghost_policy}, seed=${cfg.seed}${cfg.parallel_ab ? ", YBWC" : ""})`, `${sMM.total_nodes.toLocaleString()} -> ${sAO.total_nodes.toLocaleString()}`, `${cfg.wall_ms}ms wall`, `${aoCutStr} nodes | ${aoSpdStr} | Score=${sAO.score}`);
-      setStatus(cmp.ab_ord_node_cut_pct !== null
-        ? `Parallel simulation ready (${cfg.wall_ms} ms wall time): AB-Ordered saved ${cmp.ab_ord_node_cut_pct}% nodes/move (${cmp.ab_ord_speedup}x faster) across ${sAO.steps} steps.`
-        : `Parallel simulation ready (${cfg.wall_ms} ms wall time): Minimax hit timeout at depth ${cfg.depth}, while AB-Ordered completed ${sAO.steps} steps (Score=${sAO.score}).`);
+      applyParallelResult(data);
+      const pid = data.preset_meta ? data.preset_meta.preset_id : undefined;
+      await refreshPresets(undefined, pid);
     } catch (e) { setStatus("Error: " + e.message); }
     finally {
       activeParRunId = null;
       btn.disabled = false; btn.textContent = "Run All 3 in Parallel";
       cbtn.disabled = true;
     }
+  });
+
+  $("btn-par-preset-load").addEventListener("click", async () => {
+    const pid = $("par-preset-select").value;
+    if (!pid) return;
+    stopParallel();
+    try {
+      const data = await apiPost("/api/presets/load", { preset_id: pid });
+      applyParallelResult(data);
+    } catch (e) { setStatus("Error loading preset: " + e.message); }
+  });
+
+  $("btn-par-preset-rename").addEventListener("click", async () => {
+    const pid = $("par-preset-select").value;
+    if (!pid) return;
+    const cur = savedPresets.find(p => p.preset_id === pid);
+    const nextLbl = prompt("Enter a readable preset label:", cur ? cur.label : pid);
+    if (!nextLbl || !nextLbl.trim()) return;
+    try {
+      const res = await apiPost("/api/presets/label", { preset_id: pid, label: nextLbl.trim() });
+      savedPresets = res.presets || [];
+      renderPresetSelects(undefined, pid);
+      setStatus(`Renamed preset to "${res.label}".`);
+    } catch (e) { setStatus("Error renaming preset: " + e.message); }
+  });
+
+  $("btn-par-preset-del").addEventListener("click", async () => {
+    const pid = $("par-preset-select").value;
+    if (!pid) return;
+    if (!confirm(`Delete saved preset "${pid}.json.gz" from saved_runs/?`)) return;
+    try {
+      const res = await apiPost("/api/presets/delete", { preset_id: pid });
+      savedPresets = res.presets || [];
+      renderPresetSelects(undefined, "");
+      setStatus(`Deleted preset ${pid}.json.gz.`);
+    } catch (e) { setStatus("Error deleting preset: " + e.message); }
   });
 
   $("par-scrubber").addEventListener("input", e => { stopParallel(); renderParallelFrame(parseInt(e.target.value)); });
@@ -3343,6 +3916,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     $("cpu-badge").textContent = `${cpus} CPU ${cpus === 1 ? "Core" : "Cores"} Ready`;
     $("play-ybwc-lbl").textContent = `Parallel AB (${cpus} CPUs)`;
     $("par-ybwc-lbl").textContent = `Parallel AB (${cpus} CPUs)`;
+    savedPresets = META.presets || [];
+    renderPresetSelects();
     drawMaze("canvas-play", META.mazes.smallClassic.state, "East");
     drawMaze("canvas-par-mm", META.mazes.smallClassic.state, "East");
     drawMaze("canvas-par-ab", META.mazes.smallClassic.state, "East");
@@ -3408,6 +3983,8 @@ class PacManWebHandler(BaseHTTPRequestHandler):
                 self._send_html(INDEX_HTML)
             elif path == "/api/meta":
                 self._send_json(api_meta())
+            elif path == "/api/presets":
+                self._send_json(api_presets_list())
             else:
                 self._send_json({"error": f"Not found: {path}"}, status=404)
         except Exception as exc:
@@ -3433,6 +4010,12 @@ class PacManWebHandler(BaseHTTPRequestHandler):
                 self._send_json(api_benchmark())
             elif path == "/api/cancel":
                 self._send_json(api_cancel(body))
+            elif path == "/api/presets/load":
+                self._send_json(api_preset_load(body))
+            elif path == "/api/presets/label":
+                self._send_json(api_preset_label(body))
+            elif path == "/api/presets/delete":
+                self._send_json(api_preset_delete(body))
             else:
                 self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
         except Exception as exc:
@@ -3459,7 +4042,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
         print("\nWeb server stopped cleanly. Goodbye!")
     finally:
         server.server_close()
-        sim.shutdown_process_pool()
+        sim.shutdown_process_pool(wait=True)
 
 
 def main() -> None:

@@ -14,7 +14,7 @@ Modeled on the **UC Berkeley CS188 Pac-Man AI Projects** multi-agent benchmark f
 ### Option A: Interactive Web GUI Visualizer & Tracer (Recommended)
 - **Windows:** Double-click `run_web_windows.bat` (or run `py -3 web_lab.py` / `py -3 pacman_sim.py --web`).
 - **Linux / macOS:** Run `./run_web_linux.sh` (or `python3 web_lab.py` / `python3 pacman_sim.py --web`).
-- Opens `http://127.0.0.1:8765` in your browser with zero external packages: live animated Pac-Man maze canvas, ghost danger zones, step scrubber, score/nodes timeline chart, inline metric calculation explanations (`Outcome/CAP`, `Score`, `Move (Val)`, `Nodes`, `Cutoffs`, `Avg ms/Move`), **Parallel Simulation (All 3 Algorithms Simultaneously)**, Role 1/2/3 analyzers, interactive Alpha-Beta cutoff tree tracer, 100 ms race, live RQ1-RQ3 benchmarks, 20-question defense quiz, full Game Rules & Research Verification reference, and CSV/JSON session run tracker.
+- Opens `http://127.0.0.1:8765` in your browser with zero external packages: live animated Pac-Man maze canvas, ghost danger zones, step scrubber, score/nodes timeline chart, inline metric calculation explanations (`Outcome/CAP`, `Score`, `Move (Val)`, `Nodes`, `Cutoffs`, `Avg ms/Move`), **multi-core Parallel Simulation (All 3 Algorithms Simultaneously)**, **auto-saved `.json.gz` simulation presets (`saved_runs/`)** for instant replay and sharing, configurable timeouts & live Cancel, Role 1/2/3 analyzers, interactive Alpha-Beta cutoff tree tracer, 100 ms race, live RQ1-RQ3 benchmarks, 20-question defense quiz, full Game Rules & Research Verification reference, and CSV/JSON session run tracker.
 
 ### Option B: Terminal CLI Interactive Menu
 - **Windows:** Double-click `run_windows.bat` (or run `py -3 pacman_sim.py` in PowerShell / CMD).
@@ -66,6 +66,7 @@ Every team member can launch `pacman_sim.py` and step through every part of the 
 ├── RESEARCH_VERIFICATION.md       # Game rules, PEAS spec, Eval(s), metrics & research alignment audit
 ├── results.json                   # Complete raw empirical benchmark output
 ├── results_summary.csv            # Experiment 1 node & runtime summary CSV
+├── saved_runs/                    # Git-tracked gzipped (.json.gz) saved simulation presets & replays
 └── charts/                        # Monochrome empirical figures (RQ1, RQ2, RQ3)
 ```
 
